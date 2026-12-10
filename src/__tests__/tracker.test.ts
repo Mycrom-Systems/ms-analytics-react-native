@@ -587,3 +587,28 @@ test("opted out before configure: the saved queue of an earlier run is dropped t
   await next.flush();
   expect(disk.file).toBeNull();
 });
+
+test("an opt-out while a send is in flight ends the flush; new events after opting back in stay queued", async () => {
+  answer = null;
+  for (let i = 0; i < Tracker.MAX_BATCH * 3; i++) await tracker.track(`e${i}`, {});
+  await tracker.flush();
+  sent = [];
+  answer = 202;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  tracker = newTracker(async (url, body) => {
+    const out = await sender(url, body);
+    await gate;
+    return out;
+  });
+  tracker.configure("MS-APP00001", "com.acme.shop", "https://h");
+  const flushed = tracker.flush(true);
+  while (sent.length < 1) await Promise.resolve();
+  await tracker.setOptedOut(true); // the first batch is still in flight
+  await tracker.setOptedOut(false);
+  await tracker.track("after", {});
+  release();
+  await flushed;
+  expect(batches()).toHaveLength(1); // nothing queued before the opt-out was sent after it
+  expect(tracker.queued).toBe(1); // and the event tracked after opting back in wasn't removed with the old batch
+});

@@ -163,6 +163,8 @@ export class Tracker {
   private clearOnConfigure = false;
   /** True while the app has opted out: nothing is queued or sent. */
   private optedOut = false;
+  /** Bumped by each opt-out, so a send in flight can tell that the queue it took its batch from was dropped. */
+  private optOuts = 0;
   private readonly hex: (count: number) => string;
 
   /** Makes a tracker that is not configured yet (it queues events but sends nothing until `configure`). */
@@ -258,6 +260,7 @@ export class Tracker {
   async setOptedOut(out: boolean): Promise<void> {
     this.optedOut = out;
     if (!out) return;
+    this.optOuts += 1;
     if (this.queue.length > 0) {
       this.queue.length = 0;
       this.dirty = true;
@@ -290,7 +293,11 @@ export class Tracker {
   /** The sending part of `flush`. */
   private async sendQueued(force: boolean): Promise<void> {
     let batches = 0;
-    while (this.queue.length > 0 && batches < Tracker.MAX_BATCHES_PER_FLUSH) {
+    const optOuts = this.optOuts;
+    // An opt-out while a request is in flight ends the flush once that request is answered: the queue it came from
+    // is gone (and may hold new events if the person opted back in meanwhile), so nothing more is sent or removed.
+    const stopped = () => this.optedOut || this.optOuts !== optOuts;
+    while (this.queue.length > 0 && batches < Tracker.MAX_BATCHES_PER_FLUSH && !stopped()) {
       const now = this.deps.clock();
       if (now < this.retryAt && !(force && batches === 0)) return;
       while (this.queue.length > 0 && now - this.queue[0].at > Tracker.MAX_AGE_MS) {
@@ -299,7 +306,9 @@ export class Tracker {
       }
       if (this.queue.length === 0) return;
       const batch = await this.nextBatch();
+      if (stopped()) return;
       const answer = await this.deps.send(this.endpoint, this.body(batch, now));
+      if (stopped()) return;
       const code = answer?.code ?? null;
       if (code === null || code === 408 || code === 409 || code === 429 || code >= 500) {
         this.failures += 1;

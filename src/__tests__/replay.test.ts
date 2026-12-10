@@ -24,6 +24,8 @@ let answer: Answer | null;
 let prefs: ReplayPrefs & { settings: ReplaySettings | null | "unset"; consent: boolean | "unset" };
 let replay: ReplayController;
 let counter: number;
+/** While set, every send waits for it after being recorded (an upload in flight on a slow network). */
+let hold: Promise<void> | null;
 
 /** A frame with one text node whose text changes with `label`, so every capture is a changed screen. */
 function screenWith(label: string): unknown {
@@ -47,6 +49,7 @@ function make(settings: ReplaySettings | null, consent: boolean): ReplayControll
     },
     send: async (url, body) => {
       sent.push({ url, body: JSON.parse(JSON.stringify(body)) });
+      if (hold) await hold;
       return answer;
     },
     session: () => ({ sid, vid: VID }),
@@ -73,6 +76,7 @@ beforeEach(() => {
   sid = SID_42;
   captures = 0;
   counter = 0;
+  hold = null;
   frame = () => screenWith(`label ${counter++}`);
   sent = [];
   answer = { code: 202, json: { ok: true } };
@@ -424,4 +428,38 @@ test("a background flush while a tick is busy closes the open chunk at once and 
   expect(sent[0].body["frames"]).toHaveLength(3);
   expect(sent[1].body["seq"]).toBe(1);
   expect(replay.unsentChunks).toBe(0);
+});
+
+test("a flush during an upload with 3 chunks waiting never drops the chunk in flight or an unsent one", async () => {
+  // The first chunk fails once, so chunks 1 and 2 queue up behind it; its retry falls in the middle of chunk 3.
+  answer = { code: 503, retryAfterMs: 25_000 };
+  await run(35);
+  expect(sent.map((s) => s.body["seq"])).toEqual([0]);
+  expect(replay.unsentChunks).toBe(3);
+  answer = { code: 202 };
+  let release: () => void = () => undefined;
+  hold = new Promise((resolve) => (release = resolve));
+  const tick = replay.tick(); // retries chunk 0; the answer hangs
+  while (sent.length < 2) await Promise.resolve();
+  expect(sent[1].body["seq"]).toBe(0);
+  const flushed = replay.flush(); // closes chunk 3 while chunk 0 is in flight
+  expect(replay.unsentChunks).toBe(4); // 3 waiting plus the one in flight, which isn't dropped
+  hold = null;
+  release();
+  await tick;
+  await flushed;
+  // The 2xx removes chunk 0 (the one sent), not chunk 1: every chunk reaches the service once.
+  expect(sent.map((s) => s.body["seq"])).toEqual([0, 0, 1, 2, 3, 4]);
+  expect(replay.unsentChunks).toBe(0);
+});
+
+test("reset() forgets the old recording: one recorded again under the same session ID starts at seq 0", async () => {
+  await run(11);
+  expect(sent.map((s) => s.body["seq"])).toEqual([0]);
+  replay.reset();
+  replay.endReset();
+  sent = [];
+  await run(11);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body["seq"]).toBe(0);
 });

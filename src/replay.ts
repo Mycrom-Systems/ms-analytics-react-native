@@ -232,6 +232,8 @@ export class ReplayController {
   private resume: Recording | null = null;
   private open: OpenChunk | null = null;
   private readonly unsent: Outgoing[] = [];
+  /** The chunk being uploaded now (null when none); the MAX_UNSENT limit never drops it. */
+  private sending: Outgoing | null = null;
   private lastCapture = -Infinity;
   /** The last frame kept (screen name and nodes as text), to skip a frame when nothing changed. */
   private lastKey = "";
@@ -314,6 +316,8 @@ export class ReplayController {
   reset(): void {
     this.resetting += 1;
     this.drop();
+    // The old visitor and session must not be continued after a sign-out: forget them here too.
+    this.resume = null;
   }
 
   /** The events side finished the reset that `reset()` began: recording may start again, under the new session. */
@@ -476,7 +480,25 @@ export class ReplayController {
       "taps": open.taps,
     };
     this.unsent.push({ body, tries: 0, notBefore: 0 });
-    while (this.unsent.length > ReplayController.MAX_UNSENT) this.unsent.shift();
+    this.trim();
+  }
+
+  /**
+   * Keeps at most MAX_UNSENT chunks waiting, dropping the oldest. The chunk being uploaded doesn't count and is
+   * never dropped: its answer decides what happens to it.
+   */
+  private trim(): void {
+    const inFlight = this.sending !== null && this.unsent.includes(this.sending) ? 1 : 0;
+    while (this.unsent.length - inFlight > ReplayController.MAX_UNSENT) {
+      const oldest = this.unsent.findIndex((o) => o !== this.sending);
+      this.unsent.splice(oldest, 1);
+    }
+  }
+
+  /** Removes `item` from the waiting chunks by identity (a flush may have added or dropped others meanwhile). */
+  private remove(item: Outgoing): void {
+    const at = this.unsent.indexOf(item);
+    if (at >= 0) this.unsent.splice(at, 1);
   }
 
   /**
@@ -492,14 +514,17 @@ export class ReplayController {
       const gen = this.generation;
       const text = JSON.stringify(item.body);
       if (utf8Length(text) > ReplayController.MAX_BODY) {
-        this.unsent.shift();
+        this.remove(item);
         continue;
       }
       let answer: Answer | null;
+      this.sending = item;
       try {
         answer = await this.deps.send(this.endpoint, item.body);
       } catch {
         answer = null;
+      } finally {
+        this.sending = null;
       }
       // The buffer was dropped while this chunk was on its way: nothing left to update.
       if (gen !== this.generation) return;
@@ -519,10 +544,12 @@ export class ReplayController {
           item.tries = 1;
           const asked = Math.min(Math.max(answer?.retryAfterMs ?? 0, 0), ReplayController.MAX_RETRY_AFTER_MS);
           item.notBefore = now + Math.max(ReplayController.RETRY_MS, asked);
+          // Kept for its retry, it counts again: a flush during the send may have filled the line.
+          this.trim();
           return;
         }
       }
-      this.unsent.shift();
+      this.remove(item);
     }
   }
 }

@@ -198,8 +198,9 @@ const replay = new ReplayController({
   prefs: {
     saveSettings: (s) =>
       write(() => (s ? AsyncStorage.setItem(KEY.replay, JSON.stringify(s)) : AsyncStorage.removeItem(KEY.replay))),
-    // Consent itself changes at once (setReplayConsent); only the storage write waits its turn on the chain.
-    saveConsent: (c) => void run(() => write(() => AsyncStorage.setItem(KEY.consent, c ? "1" : "0")), undefined),
+    // Written at once, not behind the call chain (a slow send there could outlast the app); writes run in the order
+    // they were asked for, so the last choice is the one on disk.
+    saveConsent: (c) => write(() => AsyncStorage.setItem(KEY.consent, c ? "1" : "0")),
   },
   os: OS ?? "Android",
 });
@@ -232,12 +233,19 @@ function syncReplayTimer(): void {
   }
 }
 
-/** Applies an opt-out choice to replay at once (the events side and the stored flag follow on the chain). */
-function setReplayOptOut(out: boolean): void {
+/**
+ * Applies an opt-out choice at once, not after the calls queued on the chain: replay stops or may start again, the
+ * flag is written to disk (writes run in call order, so the last choice wins) and, for an opt-out, the events side
+ * drops its queue and a send already running stops after its current request. Opting back in on the events side
+ * waits its turn on the chain (see `optIn`), so events tracked before it stay ignored.
+ */
+function applyOptOut(out: boolean): void {
   optOutChosen = out;
+  write(() => (out ? AsyncStorage.setItem(KEY.optOut, "1") : AsyncStorage.removeItem(KEY.optOut)));
   try {
     replay.setOptedOut(out);
     syncReplayTimer();
+    if (out) void tracker.setOptedOut(true).catch(() => undefined);
   } catch {
     // never break the app
   }
@@ -286,7 +294,10 @@ export const Analytics = {
         tracker.configure(site.siteId, site.appId, host);
         await tracker.setOptedOut(optedOut);
         replay.configure(site.siteId, site.appId, host, { settings, consent: got.get(KEY.consent) === "1" });
-        replay.setOptedOut(optedOut);
+        // An optOut() or optIn() made while the line above was waiting wins over the value read here.
+        const latest = optOutChosen ?? optedOut;
+        if (latest !== optedOut) await tracker.setOptedOut(latest);
+        replay.setOptedOut(latest);
       } else {
         tracker.configure(site.siteId, site.appId, host);
         replay.configure(site.siteId, site.appId, host);
@@ -344,19 +355,15 @@ export const Analytics = {
    * until `optIn()`. Kept between app runs.
    */
   optOut(): void {
-    setReplayOptOut(true);
-    void run(async () => {
-      write(() => AsyncStorage.setItem(KEY.optOut, "1"));
-      await tracker.setOptedOut(true);
-    }, undefined);
+    applyOptOut(true);
   },
 
   /** Undo `optOut()`. Replay still needs consent (`setReplayConsent(true)`) and the site's replay switch. */
   optIn(): void {
-    setReplayOptOut(false);
+    applyOptOut(false);
     void run(async () => {
-      write(() => AsyncStorage.removeItem(KEY.optOut));
-      await tracker.setOptedOut(false);
+      // An optOut() made after this optIn() (already applied at once) is the later choice: it stays.
+      if (optOutChosen === false) await tracker.setOptedOut(false);
     }, undefined);
   },
 
