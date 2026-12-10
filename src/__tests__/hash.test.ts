@@ -6,15 +6,11 @@ import { bucket, isSampled } from "../hash";
 import pkg from "../../package.json";
 import { SDK_VERSION } from "../version";
 
-/** bucket("r" + sid) for a few session IDs, from the server's implementation. */
-const VECTORS: Array<[string, number]> = [
-  ["r00000000000000000000000000000000", 42],
-  ["rffffffffffffffffffffffffffffffff", 86],
-  ["r0123456789abcdef0123456789abcdef", 18],
-  ["ra1b2c3d4e5f60718293a4b5c6d7e8f90", 22],
-  ["rdeadbeefdeadbeefdeadbeefdeadbeef", 6],
-  ["r00000000000000000000000000000001", 43],
-];
+/** bucket("r" + sid) vectors shared with the server and the other SDKs (a copy of ms-analytics
+ * tests/data/app_sdk/hash_vectors.json; keep them the same). */
+const VECTORS: Array<[string, number]> = (
+  require("./data/hash_vectors.json") as { vectors: Array<{ text: string; bucket: number }> }
+).vectors.map((v) => [v.text, v.bucket]);
 
 test.each(VECTORS)("bucket(%s) is %i", (text, expected) => {
   expect(bucket(text)).toBe(expected);
