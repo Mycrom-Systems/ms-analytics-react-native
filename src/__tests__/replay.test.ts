@@ -167,6 +167,17 @@ test("setReplayConsent(false) stops at once, drops the unsent chunks and is kept
   expect(sent).toHaveLength(0);
 });
 
+test("consent given again in the same session carries on with the next seq and the same start", async () => {
+  await run(11);
+  const first = sent[sent.length - 1].body;
+  replay.setConsent(false);
+  replay.setConsent(true);
+  await run(12);
+  const again = sent[sent.length - 1].body;
+  expect(again["seq"]).toBeGreaterThan(first["seq"] as number);
+  expect(again["st"]).toBe(first["st"]);
+});
+
 test("opt-out and reset drop the buffer", async () => {
   answer = null;
   await run(25);
@@ -371,8 +382,8 @@ test("nodes keep only the contract's fields and limits", () => {
 test("settings are read safely", () => {
   expect(parseSettings(undefined)).toBeNull();
   expect(parseSettings([1])).toBeNull();
-  expect(parseSettings({ on: true, sample: 150, maskText: 1 })).toEqual({ on: true, sample: 100, maskText: false });
-  expect(parseSettings({ on: "yes" })).toEqual({ on: false, sample: 0, maskText: false });
+  expect(parseSettings({ on: true, sample: 150, maskText: 1 })).toEqual({ on: true, sample: 100, maskText: true });
+  expect(parseSettings({ on: "yes" })).toEqual({ on: false, sample: 0, maskText: true });
 });
 
 test("a chunk body stays under 256 KB", async () => {

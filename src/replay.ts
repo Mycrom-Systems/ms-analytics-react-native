@@ -142,7 +142,8 @@ export function parseSettings(raw: unknown): ReplaySettings | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Json;
   const sample = typeof o.sample === "number" && Number.isFinite(o.sample) ? Math.max(0, Math.min(100, o.sample)) : 0;
-  return { on: o.on === true, sample, maskText: o.maskText === true };
+  // A missing or wrong maskText counts as true (hide text): a malformed answer can only show less.
+  return { on: o.on === true, sample, maskText: o.maskText !== false };
 }
 
 /**
@@ -227,6 +228,8 @@ export class ReplayController {
   /** This app launch's "tab" ID. */
   private readonly tab: string;
   private recording: Recording | null = null;
+  /** The last recording dropped in this launch, so the same session recorded again continues its numbering. */
+  private resume: Recording | null = null;
   private open: OpenChunk | null = null;
   private readonly unsent: Outgoing[] = [];
   private lastCapture = -Infinity;
@@ -364,6 +367,9 @@ export class ReplayController {
     this.generation += 1;
     this.open = null;
     this.unsent.length = 0;
+    // Remembered so the same session, recorded again in this launch (consent given again), carries on with the next
+    // chunk number and the same start: the server never sees a chunk number twice for one recording.
+    if (this.recording) this.resume = { ...this.recording };
     this.recording = null;
     this.lastKey = "";
   }
@@ -377,7 +383,8 @@ export class ReplayController {
     if (!this.recording || this.recording.sid !== sid) {
       // A new session: what was recorded under the last one is still sent under it.
       this.close();
-      this.recording = { sid, vid, st: this.deps.clock(), seq: 0 };
+      const again = this.resume && this.resume.sid === sid ? this.resume : null;
+      this.recording = again ? { ...again, vid } : { sid, vid, st: this.deps.clock(), seq: 0 };
       this.lastKey = "";
     }
     return true;
