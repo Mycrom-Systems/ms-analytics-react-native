@@ -26,6 +26,10 @@ wireframes to `/v1/app/replay`.
 - Every field sent must be one ms-analytics reads (wire contract wv 1); change both together. Body keys are written
   quoted (`"site": ...`) so a source scan can find them.
 - Recording data never goes to disk: only replay settings and the consent flag are stored.
+- Consent withdrawal, `optOut`/`optIn` and `reset()` change replay synchronously (like `replayTap`), not on the
+  `run()` chain, which can wait minutes behind a slow events send; only their storage writes and the events side
+  queue there (`src/__tests__/analytics.test.ts`, which fakes React Native and AsyncStorage).
+- Replay `flush()` closes the open chunk even while a tick is busy, then uploads once that tick ends.
 - Event behaviour must stay identical to the iOS/Android SDKs; port test cases when they change.
 - iOS React Native text views are `RCTTextView` / `RCTParagraphComponentView` (not UILabel): their text is read from
   `accessibilityLabel`, and only when unmasked.

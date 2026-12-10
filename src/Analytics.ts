@@ -76,6 +76,11 @@ let sendTimer: ReturnType<typeof setInterval> | null = null;
 let replayTimer: ReturnType<typeof setInterval> | null = null;
 let appStateSub: NativeEventSubscription | null = null;
 let dimensionsSub: { remove: () => void } | null = null;
+/**
+ * The opt-out chosen in this app run (null when `optOut`/`optIn` wasn't called), so the value `configure` later
+ * loads from disk can't undo a choice made while that load was in flight.
+ */
+let optOutChosen: boolean | null = null;
 
 /** Queues a storage write (errors are ignored: a full or broken disk must not break the app). */
 function write(op: () => Promise<unknown>): void {
@@ -193,7 +198,8 @@ const replay = new ReplayController({
   prefs: {
     saveSettings: (s) =>
       write(() => (s ? AsyncStorage.setItem(KEY.replay, JSON.stringify(s)) : AsyncStorage.removeItem(KEY.replay))),
-    saveConsent: (c) => write(() => AsyncStorage.setItem(KEY.consent, c ? "1" : "0")),
+    // Consent itself changes at once (setReplayConsent); only the storage write waits its turn on the chain.
+    saveConsent: (c) => void run(() => write(() => AsyncStorage.setItem(KEY.consent, c ? "1" : "0")), undefined),
   },
   os: OS ?? "Android",
 });
@@ -223,6 +229,17 @@ function syncReplayTimer(): void {
   } else if ((!replay.wanted || !nativeCapture()) && replayTimer) {
     clearInterval(replayTimer);
     replayTimer = null;
+  }
+}
+
+/** Applies an opt-out choice to replay at once (the events side and the stored flag follow on the chain). */
+function setReplayOptOut(out: boolean): void {
+  optOutChosen = out;
+  try {
+    replay.setOptedOut(out);
+    syncReplayTimer();
+  } catch {
+    // never break the app
   }
 }
 
@@ -265,7 +282,7 @@ export const Analytics = {
         } catch {
           settings = null;
         }
-        const optedOut = got.get(KEY.optOut) === "1";
+        const optedOut = optOutChosen ?? got.get(KEY.optOut) === "1";
         tracker.configure(site.siteId, site.appId, host);
         await tracker.setOptedOut(optedOut);
         replay.configure(site.siteId, site.appId, host, { settings, consent: got.get(KEY.consent) === "1" });
@@ -303,10 +320,15 @@ export const Analytics = {
    * session and drops anything it hadn't sent; the next session gets a new visitor ID.
    */
   reset(): void {
+    // Replay stops at once (not after a slow send ahead on the chain); it records again once the new session exists.
+    try {
+      replay.reset();
+    } catch {
+      // never break the app
+    }
     void run(() => {
       tracker.reset();
-      replay.reset();
-    }, undefined);
+    }, undefined).finally(() => replay.endReset());
   },
 
   /** Send what is queued now. Also done by itself when the app goes to the background. */
@@ -322,21 +344,19 @@ export const Analytics = {
    * until `optIn()`. Kept between app runs.
    */
   optOut(): void {
+    setReplayOptOut(true);
     void run(async () => {
       write(() => AsyncStorage.setItem(KEY.optOut, "1"));
       await tracker.setOptedOut(true);
-      replay.setOptedOut(true);
-      syncReplayTimer();
     }, undefined);
   },
 
   /** Undo `optOut()`. Replay still needs consent (`setReplayConsent(true)`) and the site's replay switch. */
   optIn(): void {
+    setReplayOptOut(false);
     void run(async () => {
       write(() => AsyncStorage.removeItem(KEY.optOut));
       await tracker.setOptedOut(false);
-      replay.setOptedOut(false);
-      syncReplayTimer();
     }, undefined);
   },
 
@@ -345,10 +365,13 @@ export const Analytics = {
    * true (in this run or an earlier one). false stops recording at once and drops every unsent chunk.
    */
   setReplayConsent(consent: boolean): void {
-    void run(() => {
+    // At once, like replayTap: a pending send on the chain must not keep capture running.
+    try {
       replay.setConsent(consent === true);
       syncReplayTimer();
-    }, undefined);
+    } catch {
+      // never break the app
+    }
   },
 
   /**

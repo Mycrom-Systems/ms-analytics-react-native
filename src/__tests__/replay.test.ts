@@ -403,3 +403,25 @@ test("utf8Length counts like UTF-8", () => {
   expect(utf8Length("€")).toBe(3);
   expect(utf8Length("😀")).toBe(4);
 });
+
+test("a background flush while a tick is busy closes the open chunk at once and uploads it when the tick ends", async () => {
+  await run(3);
+  expect(sent).toHaveLength(0);
+  // The next capture hangs, so the tick stays busy.
+  let finish: (value: unknown) => void = () => undefined;
+  frame = () => new Promise((resolve) => (finish = resolve));
+  const tick = replay.tick();
+  await Promise.resolve();
+  const flushed = replay.flush();
+  expect(replay.unsentChunks).toBe(1); // closed at once, not skipped
+  expect(sent).toHaveLength(0); // the busy tick hasn't ended yet
+  finish(screenWith("late"));
+  await tick;
+  await flushed;
+  // The chunk closed at once goes first; the frame the busy tick captured afterwards follows in its own chunk.
+  expect(sent).toHaveLength(2);
+  expect(sent[0].body["seq"]).toBe(0);
+  expect(sent[0].body["frames"]).toHaveLength(3);
+  expect(sent[1].body["seq"]).toBe(1);
+  expect(replay.unsentChunks).toBe(0);
+});

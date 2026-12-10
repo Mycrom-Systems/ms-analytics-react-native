@@ -104,7 +104,9 @@ export function randomHex(count: number): string {
   if (c && typeof c.getRandomValues === "function") {
     c.getRandomValues(bytes);
   } else {
-    // React Native has no crypto.getRandomValues without a polyfill. These IDs only need to be unique, not secret.
+    // Last resort only: Hermes (React Native's engine) has no crypto.getRandomValues unless the app installs a
+    // polyfill such as react-native-get-random-values. Math.random is not secure, so IDs made here are guessable;
+    // they are random visitor and session IDs, not secrets, and the SDK adds no native module to avoid this.
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
   let out = "";

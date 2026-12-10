@@ -237,6 +237,12 @@ export class ReplayController {
   private lastKey = "";
   /** True while a tick or flush is running, so timer ticks never overlap. */
   private busy = false;
+  /** The tick or flush running now (null when none), so a flush can wait for a busy tick to end. */
+  private running: Promise<void> | null = null;
+  /** True once the app chose consent in this run, so consent loaded later from disk can't undo that choice. */
+  private consentChosen = false;
+  /** Number of `reset()` calls whose events side hasn't finished yet (`endReset`); nothing is recorded meanwhile. */
+  private resetting = 0;
   /** Bumped whenever the buffer is dropped, so a capture or upload in flight can tell its result is stale. */
   private generation = 0;
 
@@ -265,7 +271,7 @@ export class ReplayController {
     this.endpoint = `${host}/v1/app/replay`;
     if (saved) {
       this.settings = saved.settings;
-      this.consent = saved.consent;
+      if (!this.consentChosen) this.consent = saved.consent;
     }
   }
 
@@ -290,6 +296,7 @@ export class ReplayController {
   /** The app's consent: true allows recording (kept on disk); false stops it at once and drops the buffer. */
   setConsent(consent: boolean): void {
     this.consent = consent;
+    this.consentChosen = true;
     this.deps.prefs.saveConsent(consent);
     if (!consent) this.drop();
   }
@@ -300,9 +307,18 @@ export class ReplayController {
     if (out) this.drop();
   }
 
-  /** The events' reset(): ends the recording and drops the buffer (the next session gets a new one). */
+  /**
+   * The events' reset(): ends the recording and drops the buffer at once. Nothing is recorded until `endReset()`,
+   * which the caller calls once the events side has started the new session (so the old one isn't recorded again).
+   */
   reset(): void {
+    this.resetting += 1;
     this.drop();
+  }
+
+  /** The events side finished the reset that `reset()` began: recording may start again, under the new session. */
+  endReset(): void {
+    if (this.resetting > 0) this.resetting -= 1;
   }
 
   /** The screen the app shows now (the name passed to `Analytics.screen`). */
@@ -336,8 +352,7 @@ export class ReplayController {
    */
   async tick(): Promise<void> {
     if (this.busy) return;
-    this.busy = true;
-    try {
+    return this.exclusive(async () => {
       const now = this.deps.clock();
       const open = this.open;
       if (open && (open.frames.length >= ReplayController.MAX_FRAMES || now - open.started >= ReplayController.CHUNK_MS)) {
@@ -345,21 +360,35 @@ export class ReplayController {
       }
       await this.upload();
       if (this.active && this.deps.clock() - this.lastCapture >= ReplayController.CAPTURE_MS) await this.captureFrame();
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 
-  /** Going to the background: closes the open chunk and uploads everything that may be uploaded now. */
+  /**
+   * Going to the background: closes the open chunk at once (even while a tick is busy) and uploads everything that
+   * may be uploaded now, after the busy tick (if any) has ended.
+   */
   async flush(): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
+    this.close();
+    while (this.running) await this.running.catch(() => undefined);
+    return this.exclusive(async () => {
       this.close();
       await this.upload();
-    } finally {
-      this.busy = false;
-    }
+    });
+  }
+
+  /** Runs `step` as the one tick or flush running now (`busy` and `running` are set until it ends). */
+  private exclusive(step: () => Promise<void>): Promise<void> {
+    this.busy = true;
+    const done = (async () => {
+      try {
+        await step();
+      } finally {
+        this.busy = false;
+        this.running = null;
+      }
+    })();
+    this.running = done;
+    return done;
   }
 
   /** Drops every unsent frame and chunk and ends the current recording. */
@@ -376,7 +405,7 @@ export class ReplayController {
 
   /** True when the session the events are in now may be recorded; starts its recording when it is new. */
   private recordingNow(): boolean {
-    if (!this.wanted || !this.settings) return false;
+    if (!this.wanted || !this.settings || this.resetting > 0) return false;
     const { sid, vid } = this.deps.session();
     if (!sid || !vid || this.stoppedSessions.has(sid)) return false;
     if (!isSampled(sid, this.settings.sample)) return false;
