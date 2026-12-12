@@ -141,3 +141,17 @@ test("optIn() then optOut() while the chain is busy: the opt-out wins for events
   expect(eventNames).not.toContain("after");
   expect(storage.get("@metricsensei/analytics:opt-out")).toBe("1");
 });
+
+test("optIn(), optOut(), track(), optIn() while the chain is busy: the event tracked while opted out is not sent", async () => {
+  // The first optIn()'s queued step must not opt back in early: only the latest optIn() may, after "between".
+  await recordThenHang();
+  Analytics.optIn();
+  Analytics.optOut();
+  Analytics.track("between");
+  Analytics.optIn();
+  Analytics.track("later");
+  await finishSends(Analytics.flush());
+  expect(eventNames).not.toContain("between");
+  expect(eventNames).toContain("later");
+  expect(storage.has("@metricsensei/analytics:opt-out")).toBe(false);
+});
