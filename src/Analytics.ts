@@ -36,7 +36,7 @@ export interface SiteConfig {
 export interface ConfigureOptions {
   ios?: SiteConfig;
   android?: SiteConfig;
-  /** Defaults to https://analytics.api.metricsensei.com; e.g. https://analytics.api.dev.metricsensei.com. */
+  /** Defaults to https://analytics.api.metricsensei.com; e.g. https://analytics.test.example.com. */
   host?: string;
 }
 

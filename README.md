@@ -34,7 +34,7 @@ Analytics.track("Purchase", { plan: "pro" }, { revenue: 49.9, currency: "USD" })
 ```
 
 The SDK picks the site for the platform it runs on. `host` is only for testing environments
-(`host: "https://analytics.api.dev.metricsensei.com"`). Property values can be text, numbers or true/false; anything
+(for example `host: "https://analytics.test.example.com"`). Property values can be text, numbers or true/false; anything
 else (and numbers JSON can't hold, like NaN) is left out. `configure()` can be called again; one send timer runs.
 
 | Call | What it does |
