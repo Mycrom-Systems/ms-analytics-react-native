@@ -341,11 +341,94 @@ test("a new session starts a new recording at seq 0 with its own start time", as
 });
 
 test("taps are kept only while recording, in the chunk being filled", async () => {
-  replay.addTap(10, 10); // no open chunk yet: dropped
+  await replay.addTap(10, 10); // no open chunk yet: dropped
   await run(2);
-  replay.addTap(100.04, 200.06);
+  await replay.addTap(100.04, 200.06);
   await replay.flush();
   expect(sent[0].body["taps"]).toEqual([{ at: now, x: 100, y: 200.1 }]);
+});
+
+/** A frame holding `n` over a white background. */
+function screenOf(...n: unknown[]): unknown {
+  return { at: 0, s: "", n: [{ k: "box", x: 0, y: 0, w: 390, h: 844, bg: "#ffffff" }, ...n] };
+}
+
+/** A PIN pad: 1 to 9 in three rows and the 0 under the 8. */
+const PAD = Array.from({ length: 10 }, (_, i) => ({
+  k: "box", x: 45 + (i === 9 ? 1 : i % 3) * 110, y: 400 + Math.floor(i / 3) * 90, w: 80, h: 80, bg: "#eeeeee",
+}));
+
+test("the first tap on a PIN pad that opened after the last frame is dropped", async () => {
+  await run(2);
+  frame = () => screenOf(...PAD);
+  await replay.addTap(85, 440);
+  await replay.addTap(195, 710); // the 0
+  await replay.addTap(200, 100); // beside the pad: kept
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([{ at: now, x: 200, y: 100 }]);
+});
+
+test("a tap on a PIN pad that closes at that tap is dropped too", async () => {
+  frame = () => screenOf(...PAD);
+  await run(2);
+  frame = () => screenOf();
+  await replay.addTap(85, 440);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+});
+
+test("a PIN pad is one grey box in the frame, so a pressed key never shows", async () => {
+  frame = () => screenOf(...PAD);
+  await run(2);
+  frame = () => screenOf(...PAD.map((k, i) => (i === 4 ? { ...k, bg: "#999999" } : k)));
+  await run(2);
+  await replay.flush();
+  const frames = sent[0].body["frames"] as Array<{ n: Json[] }>;
+  expect(frames).toHaveLength(1);
+  expect(frames[0].n.map((n) => n["k"])).toEqual(["box", "grey"]);
+});
+
+test("a tap is dropped when the screen can't be read, is cut short or was replaced by nothing", async () => {
+  await run(2);
+  const ok = frame;
+  frame = () => null;
+  await replay.addTap(200, 100);
+  frame = () => {
+    throw new Error("no screen");
+  };
+  await replay.addTap(200, 100);
+  frame = () => screenOf(...Array.from({ length: 399 }, () => ({ k: "text", x: 0, y: 0, w: 300, h: 5 })));
+  await replay.addTap(200, 100);
+  frame = ok;
+  await replay.addTap(201, 100);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([{ at: now, x: 201, y: 100 }]);
+});
+
+test("no tap is kept after a capture that failed: the screen may have changed", async () => {
+  await run(2);
+  const ok = frame;
+  frame = () => null;
+  await run(1);
+  frame = ok;
+  await replay.addTap(200, 100);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+});
+
+test("a tap waits at most half a second for the screen", async () => {
+  await run(2);
+  jest.useFakeTimers();
+  try {
+    frame = () => new Promise(() => undefined);
+    const tap = replay.addTap(200, 100);
+    await jest.advanceTimersByTimeAsync(ReplayController.TAP_WAIT_MS);
+    await tap;
+  } finally {
+    jest.useRealTimers();
+  }
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
 });
 
 test("maskText drops every text, and only 'text' nodes ever carry tx", () => {

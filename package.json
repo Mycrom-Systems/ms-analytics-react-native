@@ -1,6 +1,6 @@
 {
   "name": "@metricsensei/analytics-react-native",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Metric Sensei Analytics for React Native: screens, events, sessions, revenue and privacy-first session replay.",
   "license": "MIT",
   "author": "Mycrom Systems LLC",

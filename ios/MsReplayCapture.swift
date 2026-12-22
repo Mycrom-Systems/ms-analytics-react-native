@@ -5,7 +5,11 @@
 //   - Label text (UILabel, React Native's Text views, read-only UITextView) is included only when the view or an
 //     ancestor carries the unmask marker: a React Native nativeID or testID (accessibilityIdentifier) starting
 //     "ms-unmask". Otherwise the label is a "text" box with no text.
+//   - A view with the private marker (a nativeID or testID starting "ms-private") is one "grey" box covering
+//     everything in it; nothing inside is read, and it wins over the unmask marker.
 //   - WKWebView, maps, video and camera layers, Metal/GL views and remote views (system sheets) are "grey".
+//   - A SwiftUI area is "grey" too (it can't be read); UIKit views inside it are still walked and drawn on top.
+//   - When the walk is stopped by its limit on views, the whole window is "grey": what wasn't looked at may be private.
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
 //   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
 // The JavaScript replay controller decides when to call this (at most once a second, only with consent) and checks
@@ -88,6 +92,8 @@ enum Wireframe {
   static let maxVisits = 5000
   /// The marker that unmasks a view's text and its subviews' text.
   static let marker = "ms-unmask"
+  /// The marker of a private area: one grey box, nothing in it read.
+  static let privateMarker = "ms-private"
 
   /// Class names (of a view or a superclass) that can't be read or may be private: shown as grey boxes.
   private static let greyViews: Set<String> = [
@@ -105,6 +111,9 @@ enum Wireframe {
   private static var greyCache: [ObjectIdentifier: Bool] = [:]
   private static var reactTextCache: [ObjectIdentifier: Bool] = [:]
 
+  /// Per class: the answer of `isSwiftUIHost`.
+  private static var swiftUICache: [ObjectIdentifier: Bool] = [:]
+
   /// The state of one walk: the nodes so far, the views looked at and the window being walked.
   private final class Walk {
     var nodes: [[String: Any]] = []
@@ -118,6 +127,10 @@ enum Wireframe {
     guard UIApplication.shared.applicationState == .active, let window = keyWindow() else { return nil }
     let walk = Walk(window: window)
     visit(window, walk: walk, unmaskedAbove: false)
+    if walk.visits >= maxVisits {
+      if walk.nodes.count >= maxNodes { walk.nodes.removeLast() }
+      add(walk, "grey", window.bounds)
+    }
     if !keyboard.isEmpty {
       let rect = window.convert(keyboard, from: window.screen.coordinateSpace)
       if rect.intersects(window.bounds) {
@@ -144,10 +157,16 @@ enum Wireframe {
   private static func visit(_ view: UIView, walk: Walk, unmaskedAbove: Bool) {
     if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
     walk.visits += 1
-    if view.isHidden || view.alpha < 0.01 || view.bounds.width <= 0 || view.bounds.height <= 0 { return }
+    if view.isHidden || view.alpha < 0.01 { return }
+    if hasMarker(view, privateMarker) {
+      let area = areaCovered(by: view, walk: walk)
+      if area.intersects(walk.window.bounds) { add(walk, "grey", area) }
+      return
+    }
+    if view.bounds.width <= 0 || view.bounds.height <= 0 { return }
     let rect = view.convert(view.bounds, to: walk.window)
     if !rect.intersects(walk.window.bounds) { return }
-    let unmasked = unmaskedAbove || hasMarker(view)
+    let unmasked = unmaskedAbove || hasMarker(view, marker)
 
     if isGrey(view) {
       add(walk, "grey", rect)
@@ -170,6 +189,7 @@ enum Wireframe {
       }
       return
     }
+    if isSwiftUIHost(view) { add(walk, "grey", rect) }
     if let label = view as? UILabel {
       add(
         walk, "text", rect, bg: colour(of: view), fg: hex(label.textColor), fs: Double(label.font.pointSize),
@@ -193,6 +213,21 @@ enum Wireframe {
       if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
       visit(sub, walk: walk, unmaskedAbove: unmasked)
     }
+  }
+
+  /// The window area `view` and everything visible in it covers. A child may stick out of its parent, or the parent
+  /// may have no size of its own, so the view's own box isn't enough to hide a private area.
+  private static func areaCovered(by view: UIView, walk: Walk) -> CGRect {
+    var area = view.convert(view.bounds, to: walk.window)
+    if view.clipsToBounds { return area }
+    for sub in view.subviews where !sub.isHidden && sub.alpha >= 0.01 {
+      if walk.visits >= maxVisits { return walk.window.bounds }
+      walk.visits += 1
+      let inner = areaCovered(by: sub, walk: walk)
+      if inner.isEmpty { continue }
+      area = area.isEmpty ? inner : area.union(inner)
+    }
+    return area
   }
 
   /// Appends one node, rounding numbers to one decimal place and cutting text to the contract's length.
@@ -220,8 +255,8 @@ enum Wireframe {
   /// `v` rounded to one decimal place.
   private static func round1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
 
-  /// True when the view's testID (accessibilityIdentifier) or React Native nativeID starts with the marker.
-  private static func hasMarker(_ view: UIView) -> Bool {
+  /// True when the view's testID (accessibilityIdentifier) or React Native nativeID starts with `marker`.
+  private static func hasMarker(_ view: UIView, _ marker: String) -> Bool {
     if let id = view.accessibilityIdentifier, id.hasPrefix(marker) { return true }
     // React Native keeps nativeID on its views: `nativeID` (old architecture, a UIView category) or `nativeId`
     // (new architecture component views). Asked only when the view answers, so other views are never touched.
@@ -243,6 +278,15 @@ enum Wireframe {
     var found = classNames(of: type(of: view)).contains { greyViews.contains($0) }
     if !found { found = classNames(of: type(of: view.layer)).contains { greyLayers.contains($0) } }
     greyCache[key] = found
+    return found
+  }
+
+  /// True for a view that hosts SwiftUI content, which can't be read (its class name holds "UIHostingView").
+  private static func isSwiftUIHost(_ view: UIView) -> Bool {
+    let key = ObjectIdentifier(type(of: view))
+    if let known = swiftUICache[key] { return known }
+    let found = classNames(of: type(of: view)).contains { $0.contains("UIHostingView") }
+    swiftUICache[key] = found
     return found
   }
 

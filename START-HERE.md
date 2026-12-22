@@ -9,9 +9,10 @@ wireframes to `/v1/app/replay`.
 
 ## Layout
 - `src/tracker.ts` event logic (a port of the Android SDK's `Tracker.kt` 1.3.0), `src/replay.ts` replay controller,
-  `src/hash.ts` sampling hash: no React Native import, tested with fakes in `src/__tests__/`.
+  `src/privacy.ts` keypad detection and the tap rule, `src/hash.ts` sampling hash: no React Native import,
+  tested with fakes in `src/__tests__/`.
 - `src/Analytics.ts` the public object (AsyncStorage, fetch, AppState, timers), `src/components.tsx` `MsUnmask`,
-  `msUnmask`, `MsReplayRoot`; `src/version.ts` the `sv` constant.
+  `MsPrivate`, `MsReplayRoot`; `src/version.ts` the `sv` constant.
 - Native capture module `MsReplayCapture`: `ios/` (Swift + ObjC bridge, podspec at the root) and
   `android/src/main/java/com/metricsensei/analytics/reactnative/` (Kotlin module + package).
 
@@ -29,6 +30,10 @@ wireframes to `/v1/app/replay`.
 - Consent withdrawal, `optOut`/`optIn` and `reset()` change replay synchronously (like `replayTap`), not on the
   `run()` chain, which can wait minutes behind a slow events send; only their storage writes and the events side
   queue there (`src/__tests__/analytics.test.ts`, which fakes React Native and AsyncStorage).
+- Taps (since 1.1.0): `addTap` reads the screen again at the touch and drops the tap when it lands on anything grey or
+  the screen can't be read. `src/privacy.ts` must stay the same as the other three SDKs' copies; the shared cases are
+  `src/__tests__/data/tap_vectors.json` (master copy: ms-analytics `tests/data/app_sdk/`). The server drops all taps
+  sent by versions before this.
 - Replay `flush()` closes the open chunk even while a tick is busy, then uploads once that tick ends.
 - Event behaviour must stay identical to the iOS/Android SDKs; port test cases when they change.
 - iOS React Native text views are `RCTTextView` / `RCTParagraphComponentView` (not UILabel): their text is read from

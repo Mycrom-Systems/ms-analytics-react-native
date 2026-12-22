@@ -8,7 +8,7 @@ Android SDKs 1.3.0. React Native 0.71+, iOS 13.4+, Android 6.0 (API 23)+.
 Until it's published to npm, install it from GitHub (a tag), with its one peer dependency:
 
 ```sh
-npm install github:Mycrom-Systems/ms-analytics-react-native#v1.0.0 @react-native-async-storage/async-storage
+npm install github:Mycrom-Systems/ms-analytics-react-native#v1.1.0 @react-native-async-storage/async-storage
 cd ios && pod install
 ```
 
@@ -81,8 +81,28 @@ Everything is masked by default, on the phone, before anything is sent:
   app and the keyboard** are grey boxes. A payment sheet drawn by a library inside the app is recorded like any
   screen: its fields are inputs (never their text) and its labels masked unless unmasked. Apple Pay and Google Pay
   sheets are system windows and are never recorded.
+- **Private areas** (below) and **number pads the app draws itself** (a PIN pad, a letter keyboard) are one grey box.
+- Areas drawn with **SwiftUI or Jetpack Compose** are one grey box.
 - React Native **Modals** on Android are separate windows and are not recorded (nothing is captured while one is
   open).
+
+### Hiding private areas
+Wrap anything whose layout or taps could be personal in `MsPrivate`: PIN and passcode pads, card and health details,
+and screens where the choice itself is personal. It is recorded as one grey box, nothing in it is read, and no tap on
+it is recorded. It wins over `MsUnmask`.
+
+```tsx
+import { MsPrivate, msPrivate } from "@metricsensei/analytics-react-native";
+
+<MsPrivate>
+  <PinPad />
+</MsPrivate>
+
+<View {...msPrivate}>{/* the same for one view, using its nativeID */}</View>
+```
+
+Keypads made of ordinary buttons or labels are also found and hidden on their own, but don't rely on that alone:
+one drawn as a picture or in a custom canvas can't be recognised. Wrap every PIN pad.
 
 ### Unmasking static labels
 Only for text that is never personal (headings, button labels, prices):
@@ -106,6 +126,10 @@ need distinct IDs.
 ### Taps
 Wrap the app's root in `MsReplayRoot` to record where taps land (never what was tapped). It watches touches without
 taking them. Without it recordings simply have no taps.
+
+A tap is dropped, not recorded, when it lands on anything shown grey: a keypad, a private area, a web view, a map, a
+SwiftUI or Compose area. The screen is checked again at each touch, so this also holds for the first tap on a PIN pad
+that has just opened.
 
 ```tsx
 <MsReplayRoot><App /></MsReplayRoot>

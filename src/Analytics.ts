@@ -395,10 +395,13 @@ export const Analytics = {
     return run(() => tracker.currentVisitorId(), null);
   },
 
-  /** A tap at (x, y) screen points for replay; `MsReplayRoot` calls this, apps rarely need to. */
+  /**
+   * A finger going down at (x, y) screen points, for replay; `MsReplayRoot` calls this, apps rarely need to. Taps
+   * on a keypad the app draws, a private area or anything else shown grey are dropped.
+   */
   replayTap(x: number, y: number): void {
     try {
-      replay.addTap(x, y);
+      void replay.addTap(x, y).catch(() => undefined);
     } catch {
       // never break the app
     }

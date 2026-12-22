@@ -4,7 +4,11 @@
 //   - EditText (any editable field) is an "input" box with no text; a password field is a "secure" box.
 //   - TextView text is included only when the view or an ancestor carries the unmask marker (a React Native
 //     nativeID or testID starting "ms-unmask"); otherwise the label is a "text" box with no text.
-//   - WebView, SurfaceView, TextureView (video, camera, maps, games) and known map/video/camera views are "grey".
+//   - A view with the private marker (a nativeID or testID starting "ms-private") is one "grey" box covering
+//     everything in it; nothing inside is read, and it wins over the unmask marker.
+//   - WebView, SurfaceView, TextureView (video, camera, maps, games) and known map/video/camera views are "grey", and
+//     so is a Jetpack Compose area (it draws everything itself). When the walk is stopped by its limit on views, the
+//     whole screen is "grey": what wasn't looked at may be private.
 //   - ImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box at the bottom.
 //   - Hidden, fully transparent, zero-size and off-screen views (and their children) are skipped.
 // The JavaScript replay controller decides when to call this (at most once a second, only with consent) and
@@ -12,6 +16,7 @@
 package com.metricsensei.analytics.reactnative
 
 import android.app.Activity
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -25,7 +30,9 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.WebView
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -115,13 +122,15 @@ internal object WireframeWalker {
     const val MAX_TEXT = 200
     /** The marker that unmasks a view's text and its descendants'. */
     const val UNMASK = "ms-unmask"
+    /** The marker of a private area: one grey box, nothing in it read. */
+    const val PRIVATE = "ms-private"
     /** The most views looked at per capture, so a huge tree can't hold the main thread. */
     const val MAX_VISITS = 5000
 
     /** Simple class names (of a view or any superclass) that are never readable: shown as grey boxes. */
     private val GREY_NAMES = setOf(
         "MapView", "GoogleMap", "PlayerView", "StyledPlayerView", "VideoView", "CameraView", "PreviewView",
-        "GLSurfaceView", "AdView", "NativeAdView",
+        "GLSurfaceView", "AdView", "NativeAdView", "AndroidComposeView",
     )
 
     /** Per view class: true when the class (or a superclass) is in GREY_NAMES. */
@@ -150,6 +159,11 @@ internal object WireframeWalker {
         root.getLocationOnScreen(loc)
         // The root's own left/top and translation are added back in visit(), so start from its parent's origin.
         visit(walk, root, loc[0] - root.left - root.translationX, loc[1] - root.top - root.translationY, false)
+        if (walk.visits >= MAX_VISITS) {
+            // What wasn't looked at may be private.
+            if (walk.nodes.size >= MAX_NODES) walk.nodes.removeAt(walk.nodes.size - 1)
+            add(walk, "grey", 0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+        }
         addKeyboard(walk, root)
         return walk.nodes
     }
@@ -158,13 +172,22 @@ internal object WireframeWalker {
     private fun visit(walk: Walk, view: View, ox: Float, oy: Float, unmaskedAbove: Boolean) {
         if (walk.nodes.size >= MAX_NODES || walk.visits >= MAX_VISITS) return
         walk.visits += 1
-        if (view.visibility != View.VISIBLE || view.alpha <= 0f || view.width <= 0 || view.height <= 0) return
+        if (view.visibility != View.VISIBLE) return
+        if (isPrivate(view)) {
+            // Also when it is transparent or has no size of its own: it still takes touches, or its children show.
+            val area = areaCovered(walk, view, ox, oy)
+            if (area.right > 0 && area.bottom > 0 && area.left < walk.screenW && area.top < walk.screenH) {
+                add(walk, "grey", area.left, area.top, area.right, area.bottom)
+            }
+            return
+        }
+        if (view.alpha <= 0f || view.width <= 0 || view.height <= 0) return
         val left = ox + view.left + view.translationX
         val top = oy + view.top + view.translationY
         val right = left + view.width * view.scaleX
         val bottom = top + view.height * view.scaleY
         if (right <= 0 || bottom <= 0 || left >= walk.screenW || top >= walk.screenH) return
-        val unmasked = unmaskedAbove || hasUnmaskMarker(view)
+        val unmasked = unmaskedAbove || hasMarker(view, UNMASK)
         when {
             isGrey(view) -> {
                 add(walk, "grey", left, top, right, bottom)
@@ -205,6 +228,27 @@ internal object WireframeWalker {
         }
     }
 
+    /**
+     * The screen area in pixels that [view] and everything visible in it covers. A child may stick out of its
+     * parent, or the parent may have no size of its own, so the view's own box isn't enough to hide a private area.
+     */
+    private fun areaCovered(walk: Walk, view: View, ox: Float, oy: Float): RectF {
+        val left = ox + view.left + view.translationX
+        val top = oy + view.top + view.translationY
+        val area = RectF(left, top, left + view.width * view.scaleX, top + view.height * view.scaleY)
+        // Children can't show outside a view that its parent, or its own scrolling, cuts to its box.
+        val cut = (view.parent as? ViewGroup)?.clipChildren == true || view is ScrollView || view is HorizontalScrollView
+        if (view !is ViewGroup || cut) return area
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            if (child.visibility != View.VISIBLE) continue
+            if (walk.visits >= MAX_VISITS) return RectF(0f, 0f, walk.screenW.toFloat(), walk.screenH.toFloat())
+            walk.visits += 1
+            area.union(areaCovered(walk, child, left - view.scrollX, top - view.scrollY))
+        }
+        return area
+    }
+
     /** Appends one node, turning pixels into points and rounding to one decimal place. */
     private fun add(
         walk: Walk, kind: String, left: Float, top: Float, right: Float, bottom: Float,
@@ -226,16 +270,19 @@ internal object WireframeWalker {
     /** [v] rounded to one decimal place. */
     private fun round(v: Double): Double = Math.round(v * 10.0) / 10.0
 
-    /** True when [view] carries the unmask marker as its React Native nativeID or testID (the view's tag). */
-    private fun hasUnmaskMarker(view: View): Boolean {
+    /** True when [view] is marked private. */
+    private fun isPrivate(view: View): Boolean = hasMarker(view, PRIVATE)
+
+    /** True when [view] carries [marker] as its React Native nativeID or testID (the view's tag). */
+    private fun hasMarker(view: View, marker: String): Boolean {
         val tag = view.tag
-        if (tag is String && tag.startsWith(UNMASK)) return true
+        if (tag is String && tag.startsWith(marker)) return true
         val nativeId = try {
             ReactFindViewUtil.getNativeId(view)
         } catch (_: Throwable) {
             null
         }
-        return nativeId != null && nativeId.startsWith(UNMASK)
+        return nativeId != null && nativeId.startsWith(marker)
     }
 
     /** True for views whose content can't be read or may be private: web, video, camera, maps, GL surfaces. */
