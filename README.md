@@ -8,7 +8,7 @@ Android SDKs 1.3.0. React Native 0.71+, iOS 13.4+, Android 6.0 (API 23)+.
 Until it's published to npm, install it from GitHub (a tag), with its one peer dependency:
 
 ```sh
-npm install github:Mycrom-Systems/ms-analytics-react-native#v1.0.0 @react-native-async-storage/async-storage
+npm install github:Mycrom-Systems/ms-analytics-react-native#v1.1.0 @react-native-async-storage/async-storage
 cd ios && pod install
 ```
 
@@ -81,10 +81,42 @@ Everything is masked by default, on the phone, before anything is sent:
   app and the keyboard** are grey boxes. A payment sheet drawn by a library inside the app is recorded like any
   screen: its fields are inputs (never their text) and its labels masked unless unmasked. Apple Pay and Google Pay
   sheets are system windows and are never recorded.
+- **Private areas** (below) and **number pads the app draws itself** (a PIN pad, a letter keyboard) are one grey box.
+- Areas drawn with **SwiftUI or Jetpack Compose** are one grey box.
 - React Native **Modals** on Android are separate windows and are not recorded (nothing is captured while one is
   open).
 
+### Hiding private areas
+Wrap anything whose layout or taps could be personal in `MsPrivate`: PIN and passcode pads, card and health details,
+and screens where the choice itself is personal. It is recorded as one grey box, nothing in it is read, and no tap on
+it is recorded. It wins over `MsUnmask`.
+
+```tsx
+import { MsPrivate, msPrivate } from "@metricsensei/analytics-react-native";
+
+<MsPrivate>
+  <PinPad />
+</MsPrivate>
+
+<View {...msPrivate}>{/* the same for one view, using its nativeID */}</View>
+```
+
+A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
+box. Don't rely on that alone. Not found: keys in a ring (a dial), a turned pad, rows shifted sideways or a middle
+column set lower, fewer than seven keys on screen at once, keys taller than a fifth of the screen, keys that are
+images, digits with letters of the same size beside them, digits in only two columns that aren't all there, and a pad
+on a canvas that has other views in it. Wrap every PIN pad.
+
+The same rule makes many ordinary screens grey, in part or as a whole, and no tap on the grey is recorded: a feed
+with three buttons under each post, a list with three values in a row (name, quantity, price) from about four rows
+on, a product grid in three columns, wrapped tag chips, tables, calendars, and often a settings list with a label and
+a value in each row. That is the safe side, but heatmaps of such screens will be nearly empty.
+
+A canvas or native view that draws itself can't be read. No tap is recorded on one that is over 100 x 100 points and
+has nothing in it.
+
 ### Unmasking static labels
+After an app start no text is sent until the service has answered with the site's settings.
 Only for text that is never personal (headings, button labels, prices):
 
 ```tsx
@@ -106,6 +138,18 @@ need distinct IDs.
 ### Taps
 Wrap the app's root in `MsReplayRoot` to record where taps land (never what was tapped). It watches touches without
 taking them. Without it recordings simply have no taps.
+
+A tap is dropped, not recorded, when it lands on a password field or on anything shown grey: a keypad, a private
+area, a web view, a map, a SwiftUI or Compose area. The screen is checked again at each touch, so this also holds for
+the first tap on a PIN pad that has just opened. A tap is also dropped when the finger is up again before that check
+is done, when the screen has 400 boxes or more on it or too many labels to look through for keypads (about 200 of
+different widths can be enough; it is one grey box then), when more than one React Native root is on screen, as while
+a `Modal` is shown over the page on iOS, and until the service has answered in this app run.
+
+One case is left. React Native hears of a touch a moment after the phone does. An area that opened after the last
+recorded frame, and that native code or an `onPressIn` closes at that same touch before the check, is on neither
+screen the tap is judged by. Where one tap is the whole secret (a yes or no about health, say), that tap would be
+recorded. Mark such an area private from the start, on the view that is always there and holds it.
 
 ```tsx
 <MsReplayRoot><App /></MsReplayRoot>

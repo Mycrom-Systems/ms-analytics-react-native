@@ -1,12 +1,13 @@
 /**
  * The React pieces of replay: `MsUnmask` (and the `msUnmask` props) to show a static label's text in recordings,
- * and `MsReplayRoot` to record taps.
+ * `MsPrivate` (and the `msPrivate` props) to hide a whole area, and `MsReplayRoot` to record taps.
  *
  * How unmasking reaches the native capture: React Native passes `nativeID` to the native view (iOS: the view's
  * `nativeID`; Android: a view tag) and `testID` to iOS's `accessibilityIdentifier` and Android's view tag. The
  * capture module shows a label's text only when the label or one of its ancestors has a `nativeID` or
  * `accessibilityIdentifier` / tag starting with "ms-unmask", and only when the site's "mask text" setting is off.
- * Text inputs and secure fields are never shown, whatever the marker says.
+ * Text inputs and secure fields are never shown, whatever the marker says. The private marker, "ms-private",
+ * travels the same way and always wins: the area is one grey box and nothing in it is read.
  */
 import type { ReactNode } from "react";
 import { View } from "react-native";
@@ -45,6 +46,33 @@ export function MsUnmask({ children, style, id }: MsUnmaskProps) {
   );
 }
 
+/** The marker of a private area at the start of a `nativeID` or `testID`. */
+export const PRIVATE_MARKER = "ms-private";
+
+/** Props to spread on a single view to hide it in replay: `<View {...msPrivate}>`. Replaces its own `nativeID`. */
+export const msPrivate = { nativeID: PRIVATE_MARKER, collapsable: false } as const;
+
+/** Props of `MsPrivate`. */
+export interface MsPrivateProps {
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  /** Optional suffix so several wrappers keep distinct IDs for UI tests: the ID becomes "ms-private-<id>". */
+  id?: string;
+}
+
+/**
+ * Hides everything inside it in session replay: one grey box, and no taps on it. For PIN pads, card and health
+ * details, and screens where a choice itself is personal. It wins over `MsUnmask`, inside or around it.
+ */
+export function MsPrivate({ children, style, id }: MsPrivateProps) {
+  const marker = id ? `${PRIVATE_MARKER}-${id}` : PRIVATE_MARKER;
+  return (
+    <View nativeID={marker} testID={marker} collapsable={false} style={style}>
+      {children}
+    </View>
+  );
+}
+
 /** Props of `MsReplayRoot`. */
 export interface MsReplayRootProps {
   children?: ReactNode;
@@ -62,8 +90,16 @@ export function MsReplayRoot({ children, style }: MsReplayRootProps) {
     Analytics.replayTap(e.nativeEvent.pageX, e.nativeEvent.pageY);
     return false;
   };
+  /** The app reacts now, so a tap that isn't judged yet can't be any more. */
+  const ended = (): void => Analytics.replayTapEnd();
+  // The capture kind of both, because a view inside can stop the other kind. React Native's types leave out the second.
   return (
-    <View style={style ?? { flex: 1 }} onStartShouldSetResponderCapture={watch}>
+    <View
+      style={style ?? { flex: 1 }}
+      onStartShouldSetResponderCapture={watch}
+      onTouchEndCapture={ended}
+      {...{ onTouchCancelCapture: ended }}
+    >
       {children}
     </View>
   );

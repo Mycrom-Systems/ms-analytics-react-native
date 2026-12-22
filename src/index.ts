@@ -4,6 +4,6 @@
  */
 export { Analytics, DEFAULT_HOST } from "./Analytics";
 export type { ConfigureOptions, Revenue, SiteConfig } from "./Analytics";
-export { MsReplayRoot, MsUnmask, UNMASK_MARKER, msUnmask } from "./components";
-export type { MsReplayRootProps, MsUnmaskProps } from "./components";
+export { MsPrivate, MsReplayRoot, MsUnmask, PRIVATE_MARKER, UNMASK_MARKER, msPrivate, msUnmask } from "./components";
+export type { MsPrivateProps, MsReplayRootProps, MsUnmaskProps } from "./components";
 export { SDK_VERSION } from "./version";
