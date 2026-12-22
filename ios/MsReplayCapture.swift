@@ -216,8 +216,11 @@ enum Wireframe {
       add(walk, big ? "grey" : "box", rect, unseen: true)
     }
     if unseen {
-      // Nothing of it is read; a box is enough to judge a tap by.
-      if isLeaf(view) || colour(of: view) != nil { add(walk, "box", rect, unseen: true) }
+      // Nothing of it is read; a box is enough to judge a tap by. On a password field no tap is kept, seen or not.
+      let secure = (view as? UITextField)?.isSecureTextEntry ?? (view as? UITextView)?.isSecureTextEntry ?? false
+      if secure || isLeaf(view) || colour(of: view) != nil {
+        add(walk, secure ? "secure" : "box", rect, unseen: true)
+      }
       if !isLeaf(view) { visitSubviews(of: view, walk: walk, unmasked: false, unseen: true) }
       return
     }

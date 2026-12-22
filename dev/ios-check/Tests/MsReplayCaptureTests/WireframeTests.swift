@@ -95,4 +95,14 @@ final class WireframeTests: XCTestCase {
     area.alpha = 0
     XCTAssertTrue(nodes("n").contains { $0.kind == "grey" && $0.y == 100 })
   }
+
+  func testATransparentPasswordFieldKeepsNoTap() {
+    for (top, secure) in [(100, true), (200, false)] {
+      let field = UITextField()
+      field.isSecureTextEntry = secure
+      _ = add(field, CGRect(x: 0, y: top, width: 390, height: 50))
+      field.alpha = 0
+    }
+    XCTAssertEqual(nodes("u").map { $0.kind }, ["secure", "box"])
+  }
 }
