@@ -153,7 +153,7 @@ internal object WireframeWalker {
     const val PRIVATE = "ms-private"
     /** The most views looked at per capture, so a huge tree can't hold the main thread. */
     const val MAX_VISITS = 5000
-    /** The most views looked at outside the window (a long list); after that no tap may be judged by the walk. */
+    /** The most views looked at outside the window (a long list that isn't clipped). */
     private const val MAX_OUTSIDE = 3000
     /** A view that draws itself and is bigger than this both ways, in points, could hold a keypad. */
     private const val CANVAS = 100f
@@ -185,7 +185,7 @@ internal object WireframeWalker {
         var rootsSeen = 0
 
         /** True once a limit stopped the walk. */
-        val full: Boolean get() = nodes.size >= MAX_NODES || visits >= MAX_VISITS
+        val full: Boolean get() = nodes.size >= MAX_NODES || visits >= MAX_VISITS || outside >= MAX_OUTSIDE
     }
 
     /**
@@ -227,8 +227,8 @@ internal object WireframeWalker {
         val density = activity.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
         val walk = Walk(density, root.width, root.height)
         visit(walk, root, Place(-root.left.toFloat(), -root.top.toFloat(), null), false, false)
-        val whole = !walk.full && walk.outside < MAX_OUTSIDE
-        if (walk.full) {
+        val whole = !walk.full
+        if (!whole) {
             // What wasn't looked at may be private, and half a keypad can't be recognised.
             walk.nodes.clear()
             add(walk, "grey", RectF(0f, 0f, walk.width.toFloat(), walk.height.toFloat()))
@@ -243,7 +243,7 @@ internal object WireframeWalker {
      * view: nothing there is drawn, but it takes touches.
      */
     private fun visit(walk: Walk, view: View, at: Place, unmaskedAbove: Boolean, hidden: Boolean) {
-        if (walk.full || walk.outside >= MAX_OUTSIDE) return
+        if (walk.full) return
         walk.visits += 1
         if (view.visibility != View.VISIBLE) return
         if (isPrivate(view)) {
