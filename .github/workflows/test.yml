@@ -1,4 +1,4 @@
-# Type-checks and unit-tests the SDK on every push and pull request (Node 22).
+# Type-checks and unit-tests the SDK (Node 22) and compiles its Android and iOS code on every push and pull request.
 name: test
 
 on:
@@ -20,3 +20,22 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc --noEmit
       - run: npx jest --ci
+
+  # The native code is built by the app that installs the package, so compile it here too: nothing else would notice
+  # that it doesn't.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: gradle -q -p dev/android-check compileDebugKotlin
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcrun -sdk iphonesimulator swiftc -typecheck -target arm64-apple-ios15.1-simulator ios/MsReplayCapture.swift

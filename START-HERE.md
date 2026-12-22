@@ -18,7 +18,8 @@ wireframes to `/v1/app/replay`.
 
 ## Build and tests
 - Node 22: `npm ci`, `npx tsc --noEmit`, `npx jest` (CI: `.github/workflows/test.yml`).
-- The native code is compiled by the app; nothing here builds it. Swift can only be checked on a Mac.
+- The native code is compiled by the app that installs the package. The workflow compiles it as a check: Kotlin with
+  `gradle -p dev/android-check compileDebugKotlin` (needs the Android SDK), Swift with `swiftc -typecheck` (a Mac).
 
 ## Release
 - Raise the version in both places (README "Releasing"); the platform's next prod release tags `v<version>`.

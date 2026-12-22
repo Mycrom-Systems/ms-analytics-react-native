@@ -34,6 +34,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import com.facebook.react.R as ReactR
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -41,7 +42,6 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.bridge.WritableMap
-import com.facebook.react.uimanager.util.ReactFindViewUtil
 import java.lang.reflect.Method
 
 /** The React Native module "MsReplayCapture": see the file comment. */
@@ -277,12 +277,9 @@ internal object WireframeWalker {
     private fun hasMarker(view: View, marker: String): Boolean {
         val tag = view.tag
         if (tag is String && tag.startsWith(marker)) return true
-        val nativeId = try {
-            ReactFindViewUtil.getNativeId(view)
-        } catch (_: Throwable) {
-            null
-        }
-        return nativeId != null && nativeId.startsWith(marker)
+        // Where React Native keeps a view's nativeID.
+        val nativeId = view.getTag(ReactR.id.view_tag_native_id)
+        return nativeId is String && nativeId.startsWith(marker)
     }
 
     /** True for views whose content can't be read or may be private: web, video, camera, maps, GL surfaces. */
