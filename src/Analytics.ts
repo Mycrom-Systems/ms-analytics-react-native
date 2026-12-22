@@ -396,7 +396,7 @@ export const Analytics = {
   },
 
   /**
-   * A finger going down at (x, y) screen points, for replay; `MsReplayRoot` calls this, apps rarely need to. Taps
+   * A finger going down at (x, y) points from the left top of React Native's root view (`pageX`, `pageY`), for replay; `MsReplayRoot` calls this, apps rarely need to. Taps
    * on a keypad the app draws, a private area or anything else shown grey are dropped.
    */
   replayTap(x: number, y: number): void {
@@ -405,5 +405,10 @@ export const Analytics = {
     } catch {
       // never break the app
     }
+  },
+
+  /** That finger leaving the screen (or its touch being cancelled); `MsReplayRoot` calls this. */
+  replayTapEnd(): void {
+    replay.touchEnded();
   },
 };

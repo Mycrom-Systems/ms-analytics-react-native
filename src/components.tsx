@@ -90,8 +90,15 @@ export function MsReplayRoot({ children, style }: MsReplayRootProps) {
     Analytics.replayTap(e.nativeEvent.pageX, e.nativeEvent.pageY);
     return false;
   };
+  /** The app reacts now, so a tap that isn't judged yet can't be any more. */
+  const ended = (): void => Analytics.replayTapEnd();
   return (
-    <View style={style ?? { flex: 1 }} onStartShouldSetResponderCapture={watch}>
+    <View
+      style={style ?? { flex: 1 }}
+      onStartShouldSetResponderCapture={watch}
+      onTouchEndCapture={ended}
+      onTouchCancel={ended}
+    >
       {children}
     </View>
   );

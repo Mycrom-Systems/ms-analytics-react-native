@@ -9,9 +9,12 @@
 //     everything in it; nothing inside is read, and it wins over the unmask marker.
 //   - WKWebView, maps, video and camera layers, Metal/GL views and remote views (system sheets) are "grey".
 //   - A SwiftUI area is "grey" too (it can't be read); UIKit views inside it are still walked and drawn on top.
-//   - When the walk is stopped by its limit on views, the whole window is "grey": what wasn't looked at may be private.
+//   - When the walk is stopped by a limit, the frame is one "grey" box: what wasn't looked at may be private.
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
-//   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
+//   - Hidden and off-screen views are skipped, and so are transparent ones, but those still take touches in React
+//     Native: what is in them is listed apart ("u"), only to judge taps, and is never sent.
+// Taps are measured from React Native's root view, so its place in the window goes along ("ox", "oy"); it is left out
+// when there isn't exactly one root (a Modal in front has its own), and then no tap is kept.
 // The JavaScript replay controller decides when to call this (at most once a second, only with consent) and checks
 // the result again before anything is sent.
 
@@ -117,28 +120,42 @@ enum Wireframe {
   /// The state of one walk: the nodes so far, the views looked at and the window being walked.
   private final class Walk {
     var nodes: [[String: Any]] = []
+    /// What isn't drawn but still takes touches; only used to judge taps.
+    var unseen: [[String: Any]] = []
     var visits = 0
+    /// Where React Native's root views are.
+    var roots: [CGPoint] = []
     let window: UIWindow
     init(window: UIWindow) { self.window = window }
+    /// True once a limit stopped the walk.
+    var full: Bool { nodes.count >= Wireframe.maxNodes || visits >= Wireframe.maxVisits }
   }
 
   /// The frame of the key window, or nil when the app isn't in the foreground.
   static func capture(keyboard: CGRect) -> [String: Any]? {
     guard UIApplication.shared.applicationState == .active, let window = keyWindow() else { return nil }
     let walk = Walk(window: window)
-    visit(window, walk: walk, unmaskedAbove: false)
-    if walk.visits >= maxVisits {
-      if walk.nodes.count >= maxNodes { walk.nodes.removeLast() }
+    visit(window, walk: walk, unmaskedAbove: false, hiddenAbove: false)
+    let whole = !walk.full
+    if !whole {
+      walk.nodes.removeAll()
       add(walk, "grey", window.bounds)
     }
     if !keyboard.isEmpty {
       let rect = window.convert(keyboard, from: window.screen.coordinateSpace)
       if rect.intersects(window.bounds) {
-        if walk.nodes.count >= maxNodes { walk.nodes.removeLast() }
         add(walk, "grey", rect)
       }
     }
-    return ["at": (Date().timeIntervalSince1970 * 1000).rounded(), "s": "", "n": walk.nodes]
+    var frame: [String: Any] = [
+      "at": (Date().timeIntervalSince1970 * 1000).rounded(), "s": "", "n": walk.nodes, "u": walk.unseen,
+      "whole": whole,
+    ]
+    if walk.roots.count == 1 {
+      frame["ox"] = round1(walk.roots[0].x)
+      frame["oy"] = round1(walk.roots[0].y)
+    }
+    return frame
   }
 
   /// The window the person sees: the key window of the foreground scene.
@@ -154,22 +171,35 @@ enum Wireframe {
   }
 
   /// Adds `view` (and, unless it is a leaf kind, its subviews in drawing order: back to front).
-  private static func visit(_ view: UIView, walk: Walk, unmaskedAbove: Bool) {
-    if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
+  /// `hiddenAbove` is true inside a transparent view.
+  private static func visit(_ view: UIView, walk: Walk, unmaskedAbove: Bool, hiddenAbove: Bool) {
+    if walk.full { return }
     walk.visits += 1
-    if view.isHidden || view.alpha < 0.01 { return }
+    if view.isHidden { return }
+    if isReactRoot(view) { walk.roots.append(view.convert(view.bounds.origin, to: walk.window)) }
+    let unseen = hiddenAbove || view.alpha < 0.01
     if hasMarker(view, privateMarker) {
       let area = areaCovered(by: view, walk: walk)
       if area.intersects(walk.window.bounds) { add(walk, "grey", area) }
       return
     }
-    if view.bounds.width <= 0 || view.bounds.height <= 0 { return }
     let rect = view.convert(view.bounds, to: walk.window)
-    if !rect.intersects(walk.window.bounds) { return }
     let unmasked = unmaskedAbove || hasMarker(view, marker)
-
+    if rect.isEmpty || !rect.intersects(walk.window.bounds) {
+      // Nothing of it shows, but its subviews may stick out of it.
+      if !view.clipsToBounds && !isGrey(view) && !isLeaf(view) {
+        visitSubviews(of: view, walk: walk, unmasked: unmasked, unseen: unseen)
+      }
+      return
+    }
     if isGrey(view) {
-      add(walk, "grey", rect)
+      add(walk, "grey", rect, unseen: unseen)
+      return
+    }
+    if unseen {
+      // Nothing of it is read; a box is enough to judge a tap by.
+      if isLeaf(view) || colour(of: view) != nil { add(walk, "box", rect, unseen: true) }
+      if !isLeaf(view) { visitSubviews(of: view, walk: walk, unmasked: false, unseen: true) }
       return
     }
     if let field = view as? UITextField {
@@ -209,10 +239,27 @@ enum Wireframe {
     if bg != nil || border {
       add(walk, "box", rect, bg: bg, r: radius(of: view))
     }
+    visitSubviews(of: view, walk: walk, unmasked: unmasked, unseen: false)
+  }
+
+  /// Visits `view`'s subviews in drawing order, stopping at the limits.
+  private static func visitSubviews(of view: UIView, walk: Walk, unmasked: Bool, unseen: Bool) {
     for sub in view.subviews {
-      if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
-      visit(sub, walk: walk, unmaskedAbove: unmasked)
+      if walk.full { return }
+      visit(sub, walk: walk, unmaskedAbove: unmasked, hiddenAbove: unseen)
     }
+  }
+
+  /// True for a view that is one node by itself: what is inside it is never looked at.
+  private static func isLeaf(_ view: UIView) -> Bool {
+    view is UITextField || view is UITextView || view is UILabel || view is UIImageView || isReactText(view)
+  }
+
+  /// True for the view React Native measures touches from: the one its touch handler watches (old or new
+  /// architecture).
+  private static func isReactRoot(_ view: UIView) -> Bool {
+    guard let watchers = view.gestureRecognizers else { return false }
+    return watchers.contains { ["RCTTouchHandler", "RCTSurfaceTouchHandler"].contains(NSStringFromClass(type(of: $0))) }
   }
 
   /// The window area `view` and everything visible in it covers. A child may stick out of its parent, or the parent
@@ -220,7 +267,7 @@ enum Wireframe {
   private static func areaCovered(by view: UIView, walk: Walk) -> CGRect {
     var area = view.convert(view.bounds, to: walk.window)
     if view.clipsToBounds { return area }
-    for sub in view.subviews where !sub.isHidden && sub.alpha >= 0.01 {
+    for sub in view.subviews where !sub.isHidden {
       if walk.visits >= maxVisits { return walk.window.bounds }
       walk.visits += 1
       let inner = areaCovered(by: sub, walk: walk)
@@ -233,9 +280,9 @@ enum Wireframe {
   /// Appends one node, rounding numbers to one decimal place and cutting text to the contract's length.
   private static func add(
     _ walk: Walk, _ kind: String, _ rect: CGRect, bg: String? = nil, fg: String? = nil, r: Double? = nil,
-    fs: Double? = nil, tx: String? = nil
+    fs: Double? = nil, tx: String? = nil, unseen: Bool = false
   ) {
-    if walk.nodes.count >= maxNodes { return }
+    if (unseen ? walk.unseen : walk.nodes).count >= maxNodes { return }
     var node: [String: Any] = [
       "k": kind, "x": round1(rect.minX), "y": round1(rect.minY), "w": round1(rect.width), "h": round1(rect.height),
     ]
@@ -246,7 +293,11 @@ enum Wireframe {
     if let tx = tx, !tx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       node["tx"] = String(tx.prefix(maxText))
     }
-    walk.nodes.append(node)
+    if unseen {
+      walk.unseen.append(node)
+    } else {
+      walk.nodes.append(node)
+    }
   }
 
   /// `v` rounded to one decimal place.

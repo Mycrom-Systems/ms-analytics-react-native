@@ -153,8 +153,11 @@ export function parseSettings(raw: unknown): ReplaySettings | null {
  * characters; at most 400 nodes. Returns null when the value isn't a frame.
  */
 export function cleanNodes(raw: unknown, maskText: boolean): ReplayNode[] | null {
-  if (raw === null || typeof raw !== "object") return null;
-  const list = (raw as Json).n;
+  return raw === null || typeof raw !== "object" ? null : cleanList((raw as Json).n, maskText);
+}
+
+/** The nodes of one list from the native module; see `cleanNodes`. Null when it isn't a list. */
+function cleanList(list: unknown, maskText: boolean): ReplayNode[] | null {
   if (!Array.isArray(list)) return null;
   const out: ReplayNode[] = [];
   for (const item of list) {
@@ -184,12 +187,24 @@ export function cleanNodes(raw: unknown, maskText: boolean): ReplayNode[] | null
 }
 
 /**
- * True when the native module's frame holds the whole screen. A frame at the node limit was cut short, so a keypad
- * or a private area may be missing from it: no tap may be judged by it.
+ * What a tap is judged by: the native module's nodes plus what takes touches without being seen ("u"), keypads
+ * hidden. Null when the frame doesn't hold the whole screen: a keypad or a private area may be missing from it.
  */
-function isWhole(raw: unknown): boolean {
-  const list = raw !== null && typeof raw === "object" ? (raw as Json).n : null;
-  return Array.isArray(list) && list.length > 0 && list.length < ReplayController.MAX_NODES;
+function tapScreen(raw: unknown): ReplayNode[] | null {
+  const nodes = cleanNodes(raw, true);
+  if (!nodes || nodes.length === 0 || wasCut(raw)) return null;
+  return hideKeypads([...nodes, ...(cleanList((raw as Json).u, true) ?? [])]);
+}
+
+/** True when a limit cut the native module's frame `raw` short. */
+function wasCut(raw: unknown): boolean {
+  const { n, whole } = raw as Json;
+  return whole === false || (Array.isArray(n) && n.length >= ReplayController.MAX_NODES);
+}
+
+/** One finger on the screen while its tap is judged. */
+interface Touch {
+  up: boolean;
 }
 
 /** Records and uploads session replay; see the file comment. */
@@ -251,6 +266,8 @@ export class ReplayController {
   private lastKey = "";
   /** The screen as last captured (keypads hidden), to judge taps by; null when unknown or cut short. */
   private lastNodes: ReplayNode[] | null = null;
+  /** The finger of the last tap being judged. */
+  private touch: Touch | null = null;
   /** True while the screen is being read for a tap; another tap meanwhile is dropped. */
   private judging = false;
   /** True while a tick or flush is running, so timer ticks never overlap. */
@@ -288,7 +305,8 @@ export class ReplayController {
     this.app = app;
     this.endpoint = `${host}/v1/app/replay`;
     if (saved) {
-      this.settings = saved.settings;
+      // Text stays hidden until the site answers in this run: it may have been switched off since.
+      this.settings = saved.settings && { ...saved.settings, maskText: true };
       if (!this.consentChosen) this.consent = saved.consent;
     }
   }
@@ -346,6 +364,11 @@ export class ReplayController {
     this.screenName = name.substring(0, ReplayController.MAX_SCREEN);
   }
 
+  /** The finger of the last `addTap` left the screen (or the touch was cancelled). */
+  touchEnded(): void {
+    if (this.touch) this.touch.up = true;
+  }
+
   /** The screen's size in points ("sw", "sh"). */
   setScreenSize(width: number, height: number): void {
     this.screenW = num(width) ?? 0;
@@ -358,11 +381,13 @@ export class ReplayController {
   }
 
   /**
-   * A tap at (x, y) points; kept only while a chunk is being recorded and only when it can't give away what was
-   * typed. The screen is read again at the touch, because the last frame may be from before a PIN pad opened. The
-   * tap is dropped when it lands on anything grey (a keypad, a private area, a web view) on either screen, and when
-   * the screen can't be read, is cut short or takes too long. Call it when the finger goes down, before the app
-   * reacts.
+   * A tap at (x, y) points from the left top of React Native's root view, where touches are measured from; the native
+   * module says where that root is in the window, and no tap is kept when it can't tell. Kept only while a chunk is
+   * being recorded and only when it can't give away what was typed. The screen is read again at the touch, because the
+   * last frame may be from before a PIN pad opened, and the app reacts when the finger leaves, so a finger that is up
+   * again before the answer drops the tap: the pad may have closed meanwhile. The tap is also dropped when it lands on
+   * anything grey (a keypad, a private area, a web view) on either screen, and when the screen can't be read, is cut
+   * short or takes too long. Call it when the finger goes down, and `touchEnded` when it leaves.
    */
   async addTap(x: number, y: number): Promise<void> {
     const px = num(x);
@@ -371,8 +396,9 @@ export class ReplayController {
     const open = this.open;
     const before = this.lastNodes;
     if (!open || !before || open.taps.length >= ReplayController.MAX_TAPS) return;
-    if (!tapAllowed(before, px, py)) return;
     const at = this.deps.clock();
+    const touch: Touch = { up: false };
+    this.touch = touch;
     this.judging = true;
     let raw: unknown;
     try {
@@ -381,9 +407,16 @@ export class ReplayController {
       this.judging = false;
     }
     // The chunk was sent or dropped meanwhile (consent withdrawn, a new session): so is the tap.
-    if (this.open !== open || !this.recordingNow() || !isWhole(raw)) return;
-    const nodes = cleanNodes(raw, true);
-    if (nodes && tapAllowed(hideKeypads(nodes), px, py)) open.taps.push({ at, x: px, y: py });
+    if (touch.up || this.open !== open || !this.recordingNow()) return;
+    const now = tapScreen(raw);
+    if (!now) return;
+    const ox = num((raw as Json).ox);
+    const oy = num((raw as Json).oy);
+    if (ox === null || oy === null) return;
+    const tx = num(px + ox);
+    const ty = num(py + oy);
+    if (tx === null || ty === null || !tapAllowed(before, tx, ty) || !tapAllowed(now, tx, ty)) return;
+    open.taps.push({ at, x: tx, y: ty });
   }
 
   /** The native module's frame for judging a tap, or null when it fails or takes longer than TAP_WAIT_MS. */
@@ -493,8 +526,11 @@ export class ReplayController {
     if (gen !== this.generation || !this.recordingNow() || !this.settings) return;
     const cleaned = cleanNodes(raw, this.settings.maskText);
     if (!cleaned) return;
-    const nodes = hideKeypads(cleaned);
-    if (isWhole(raw)) this.lastNodes = nodes;
+    this.lastNodes = tapScreen(raw);
+    // What wasn't looked at may be private, and half a keypad can't be recognised.
+    const nodes: ReplayNode[] = wasCut(raw)
+      ? [{ k: "grey", x: 0, y: 0, w: this.screenW, h: this.screenH }]
+      : hideKeypads(cleaned);
     const key = this.screenName + "\u0000" + JSON.stringify(nodes);
     if (key === this.lastKey) return;
     this.lastKey = key;

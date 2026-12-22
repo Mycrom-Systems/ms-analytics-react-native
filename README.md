@@ -105,6 +105,7 @@ Keypads made of ordinary buttons or labels are also found and hidden on their ow
 one drawn as a picture or in a custom canvas can't be recognised. Wrap every PIN pad.
 
 ### Unmasking static labels
+After an app start no text is sent until the service has answered with the site's settings.
 Only for text that is never personal (headings, button labels, prices):
 
 ```tsx
@@ -129,7 +130,9 @@ taking them. Without it recordings simply have no taps.
 
 A tap is dropped, not recorded, when it lands on anything shown grey: a keypad, a private area, a web view, a map, a
 SwiftUI or Compose area. The screen is checked again at each touch, so this also holds for the first tap on a PIN pad
-that has just opened.
+that has just opened. A tap is also dropped when the finger is up again before that check is done, when the screen has
+more than 400 boxes on it (it is one grey box then), and when more than one React Native root is on screen, as while a
+`Modal` is shown over the page on iOS.
 
 ```tsx
 <MsReplayRoot><App /></MsReplayRoot>

@@ -30,17 +30,17 @@ interface Cell {
 
 /** A key is at least this big and at most this big, in points (bigger things are cards or photos). */
 const MIN_W = 4;
-const MAX_W = 160;
+const MAX_W = 360;
 const MIN_H = 8;
-const MAX_H = 100;
+const MAX_H = 160;
 /** Centres this close, in points, are in the same row or column. */
 const NEAR = 8;
-/** Fewest keys that make a keypad; a pad has at least the digits 1 to 9. */
-const MIN_KEYS = 9;
+/** Fewest keys that make a keypad: the digits 1 to 9, less one that is made differently (a 1 without letters). */
+const MIN_KEYS = 8;
 /** This many keys in one row are a row of digits, a letter keyboard or a calendar. */
 const LONG_ROW = 7;
 /** Rows of one keypad are at most this far apart, in points. */
-const MAX_PITCH = 160;
+const MAX_PITCH = 220;
 
 /** Groups `cells` into rows by the height of their centres, top to bottom; each row is sorted left to right. */
 function rowsOf(cells: Cell[]): Cell[][] {

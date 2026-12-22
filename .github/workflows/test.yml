@@ -21,7 +21,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx jest --ci
 
-  # The native code is built by the app that installs the package, so compile it here too: nothing else would notice
+  # The native code is built by the app that installs the package, so compile and test it here too: nothing else would notice
   # that it doesn't.
   android:
     runs-on: ubuntu-latest
@@ -32,7 +32,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: gradle -q -p dev/android-check compileDebugKotlin
+      - run: gradle -q -p dev/android-check testDebugUnitTest
   ios:
     runs-on: macos-latest
     timeout-minutes: 10

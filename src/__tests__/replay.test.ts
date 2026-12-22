@@ -31,7 +31,7 @@ let hold: Promise<void> | null;
 function screenWith(label: string): unknown {
   return {
     at: 0,
-    s: "",
+    s: "", ox: 0, oy: 0,
     n: [
       { k: "box", x: 0, y: 0, w: 390, h: 844, bg: "#ffffff" },
       { k: "text", x: 16, y: 60, w: 200, h: 20, fg: "#111111", fs: 17, tx: label },
@@ -58,6 +58,7 @@ function make(settings: ReplaySettings | null, consent: boolean): ReplayControll
     randomHex: (n) => "1".repeat(n),
   });
   r.configure("MS-APP00001", "com.acme.shop", "https://h", { settings, consent });
+  if (settings) r.applySettings(settings); // the site's answer in this run
   r.setScreenSize(390, 844);
   r.setScreen("Home");
   return r;
@@ -350,7 +351,7 @@ test("taps are kept only while recording, in the chunk being filled", async () =
 
 /** A frame holding `n` over a white background. */
 function screenOf(...n: unknown[]): unknown {
-  return { at: 0, s: "", n: [{ k: "box", x: 0, y: 0, w: 390, h: 844, bg: "#ffffff" }, ...n] };
+  return { at: 0, s: "", ox: 0, oy: 0, n: [{ k: "box", x: 0, y: 0, w: 390, h: 844, bg: "#ffffff" }, ...n] };
 }
 
 /** A PIN pad: 1 to 9 in three rows and the 0 under the 8. */
@@ -476,7 +477,7 @@ test("settings are read safely", () => {
 test("a chunk body stays under 256 KB", async () => {
   const big = "é".repeat(150);
   frame = () => ({
-    n: Array.from({ length: 400 }, (_, i) => ({ k: "text", x: i, y: counter, w: 10, h: 10, tx: big + counter++ })),
+    n: Array.from({ length: 399 }, (_, i) => ({ k: "text", x: i, y: counter, w: 10, h: 10, tx: big + counter++ })),
   });
   await run(11);
   await replay.flush();
@@ -545,4 +546,62 @@ test("reset() forgets the old recording: one recorded again under the same sessi
   await run(11);
   expect(sent).toHaveLength(1);
   expect(sent[0].body["seq"]).toBe(0);
+});
+
+test("a tap is moved from React Native's root to the window before it is judged and kept", async () => {
+  // The root starts 100 points down (a native header above it): the pad's 1 is at 440 in the window.
+  frame = () => ({ ...(screenOf(...PAD) as Json), oy: 100 });
+  await run(2);
+  await replay.addTap(85, 340); // 440 in the window: the 1
+  await replay.addTap(200, 100); // 200 in the window
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([{ at: now, x: 200, y: 200 }]);
+});
+
+test("no tap is kept when the place of React Native's root isn't known", async () => {
+  await run(2);
+  frame = () => ({ ...(screenOf() as Json), ox: undefined });
+  await replay.addTap(200, 100);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+});
+
+test("a tap is dropped when the finger left before the screen was read", async () => {
+  await run(2);
+  let answerNow: (v: unknown) => void = () => undefined;
+  frame = () => new Promise((resolve) => (answerNow = resolve));
+  const tap = replay.addTap(200, 100);
+  replay.touchEnded();
+  answerNow(screenOf());
+  await tap;
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+});
+
+test("what takes touches without being seen stops the tap and is never sent", async () => {
+  frame = () => ({ ...(screenOf() as Json), u: PAD });
+  await run(2);
+  await replay.addTap(85, 440);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+  expect((sent[0].body["frames"] as Array<{ n: Json[] }>)[0].n).toHaveLength(1);
+});
+
+test("a screen with too much on it is one grey box", async () => {
+  frame = () => screenOf(...Array.from({ length: 399 }, () => PAD[0]));
+  await run(2);
+  await replay.flush();
+  expect((sent[0].body["frames"] as Array<{ n: Json[] }>)[0].n).toEqual([{ k: "grey", x: 0, y: 0, w: 390, h: 844 }]);
+});
+
+test("text stays hidden after a launch until the site answers", async () => {
+  replay = make(null, true);
+  replay.configure("MS-APP00001", "com.acme.shop", "https://h", { settings: ON, consent: true });
+  await run(2);
+  await replay.flush();
+  expect(JSON.stringify(sent[0].body)).not.toContain("label");
+  replay.applySettings(ON);
+  await run(2);
+  await replay.flush();
+  expect(JSON.stringify(sent[1].body)).toContain("label");
 });

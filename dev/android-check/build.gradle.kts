@@ -14,6 +14,13 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     sourceSets["main"].java.srcDir("../../android/src/main/java")
+    testOptions { unitTests.isIncludeAndroidResources = true }
 }
 
-dependencies { compileOnly("com.facebook.react:react-android:0.76.5") }
+dependencies {
+    compileOnly("com.facebook.react:react-android:0.76.5")
+    testImplementation("com.facebook.react:react-android:0.76.5")
+    testImplementation("junit:junit:4.13.2")
+    // Real Views on the JVM, for the screen walk.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+}
