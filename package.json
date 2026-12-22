@@ -18,6 +18,7 @@
     "!src/__tests__",
     "ios",
     "android/build.gradle",
+    "android/consumer-rules.pro",
     "android/src/main",
     "metricsensei-analytics-react-native.podspec",
     "README.md",

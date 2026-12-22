@@ -35,6 +35,8 @@ wireframes to `/v1/app/replay`.
   the screen can't be read. `src/privacy.ts` must stay the same as the other three SDKs' copies; the shared cases are
   `src/__tests__/data/tap_vectors.json` (master copy: ms-analytics `tests/data/app_sdk/`). The server drops all taps
   sent by versions before this.
+- Android views that must stay grey are known by class name; `android/consumer-rules.pro` keeps those names in apps that
+  shrink their code. A name added to `GREY_NAMES` goes there too.
 - Replay `flush()` closes the open chunk even while a tick is busy, then uploads once that tick ends.
 - Event behaviour must stay identical to the iOS/Android SDKs; port test cases when they change.
 - iOS React Native text views are `RCTTextView` / `RCTParagraphComponentView` (not UILabel): their text is read from
