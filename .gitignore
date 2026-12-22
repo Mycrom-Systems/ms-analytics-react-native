@@ -7,3 +7,5 @@ android/.gradle/
 ios/build/
 dev/android-check/build/
 dev/android-check/.gradle/
+dev/ios-check/.build/
+dev/ios-check/.swiftpm/

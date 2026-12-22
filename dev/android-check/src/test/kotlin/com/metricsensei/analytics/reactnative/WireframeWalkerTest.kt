@@ -101,6 +101,55 @@ class WireframeWalkerTest {
     }
 
     @Test
+    fun `a root in a private area counts, so no touch is placed by the wrong one`() {
+        place(FakeRoot(activity), 0, 100, 390, 500)
+        val area = place(FrameLayout(activity).apply { tag = "ms-private" }, 0, 600, 390, 100)
+        assertEquals(0.0 to top + 100, read().root)
+        place(FakeRoot(activity), 0, 0, 390, 100, area)
+        assertNull(read().root)
+    }
+
+    @Test
+    fun `keys the app draws one by one are listed apart, and Android's keypad view is grey`() {
+        for (i in 0 until 9) place(object : View(activity) {}, 45 + i % 3 * 110, 300 + i / 3 * 90, 80, 80)
+        assertEquals(List(9) { "box" }, read().unseen.map { it.kind })
+        assertTrue(read().nodes.none { it.y >= top })
+        @Suppress("DEPRECATION")
+        val keypad = place(android.inputmethodservice.KeyboardView(activity, null), 0, 0, 390, 80)
+        read()
+        keypad.layout(0, 0, 390, 80) // without keys it asks for no size
+        assertEquals(1, read().nodes.count { it.kind == "grey" })
+    }
+
+    @Test
+    fun `too much that isn't seen makes the screen not whole`() {
+        val clear = place(FrameLayout(activity).apply { alpha = 0f }, 0, 0, 390, 800)
+        repeat(400) { place(TextView(activity), it % 300, 0, 10, 10, clear) }
+        assertFalse(read().whole)
+    }
+
+    @Test
+    fun `a private area without a size, or one that starts off the window, is seen where its children show`() {
+        val empty = place(FrameLayout(activity).apply { clipChildren = false; tag = "ms-private" }, 0, 0, 0, 0)
+        val inside = View(activity).apply { layoutParams = FrameLayout.LayoutParams(100, 100) }
+        empty.addView(inside)
+        val off = place(FrameLayout(activity).apply { clipChildren = false }, -200, 300, 100, 100)
+        val shown = place(View(activity).apply { tag = "ms-private" }, 0, 0, 50, 50, off)
+        read()
+        inside.layout(0, 0, 100, 100)
+        shown.translationX = 250f
+        val greys = WireframeWalker.capture(activity)!!.nodes.filter { it.kind == "grey" }
+        assertEquals(listOf(0.0 to 100.0, 50.0 to 50.0), greys.map { it.x to it.w })
+    }
+
+    @Test
+    fun `too many views outside the window make the screen not whole`() {
+        val list = place(FrameLayout(activity).apply { clipChildren = false }, 0, 0, 390, 100)
+        repeat(3000) { place(FrameLayout(activity).apply { clipChildren = false }, 0, 5000, 10, 10, list) }
+        assertFalse(read().whole)
+    }
+
+    @Test
     fun `a scaled view is where it shows`() {
         val scaled = place(FrameLayout(activity).apply { scaleX = 2f; scaleY = 2f }, 100, 100, 100, 100)
         place(View(activity).apply { tag = "ms-private" }, 50, 50, 50, 50, scaled)

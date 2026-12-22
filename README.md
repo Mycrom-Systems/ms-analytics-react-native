@@ -101,8 +101,16 @@ import { MsPrivate, msPrivate } from "@metricsensei/analytics-react-native";
 <View {...msPrivate}>{/* the same for one view, using its nativeID */}</View>
 ```
 
-Keypads made of ordinary buttons or labels are also found and hidden on their own, but don't rely on that alone:
-one drawn as a picture or in a custom canvas can't be recognised. Wrap every PIN pad.
+A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
+box. Don't rely on that alone. Not found: keys in a ring (a dial) or another uneven layout, fewer than seven digits
+on screen at once, keys that are images, digits in only two columns that aren't all there, and a pad drawn on a
+canvas that has other views in it. Wrap every PIN pad.
+
+The same rule makes other grids of buttons or labels in three or more even columns (tables, calendars, tiles) grey
+when seven or more cells are on screen, and taps on them aren't recorded. That is the safe side.
+
+A canvas or native view that draws itself can't be read. No tap is recorded on one that is over 100 x 100 points and
+has nothing in it.
 
 ### Unmasking static labels
 After an app start no text is sent until the service has answered with the site's settings.
@@ -128,11 +136,17 @@ need distinct IDs.
 Wrap the app's root in `MsReplayRoot` to record where taps land (never what was tapped). It watches touches without
 taking them. Without it recordings simply have no taps.
 
-A tap is dropped, not recorded, when it lands on anything shown grey: a keypad, a private area, a web view, a map, a
-SwiftUI or Compose area. The screen is checked again at each touch, so this also holds for the first tap on a PIN pad
-that has just opened. A tap is also dropped when the finger is up again before that check is done, when the screen has
-more than 400 boxes on it (it is one grey box then), and when more than one React Native root is on screen, as while a
-`Modal` is shown over the page on iOS.
+A tap is dropped, not recorded, when it lands on a password field or on anything shown grey: a keypad, a private
+area, a web view, a map, a SwiftUI or Compose area. The screen is checked again at each touch, so this also holds
+for the first tap on a PIN pad that has just opened. A tap is also dropped when the finger is up again before that
+check is done, when the screen has 400 boxes or more on it or too many labels in no order to look through for
+keypads (it is one grey box then), when more than one React Native root is on screen, as while a `Modal` is shown
+over the page on iOS, and until the service has answered in this app run.
+
+One case is left. React Native hears of a touch a moment after the phone does. An area that opened after the last
+recorded frame, and that native code or an `onPressIn` closes at that same touch before the check, is on neither
+screen the tap is judged by. Where one tap is the whole secret (a yes or no about health, say), that tap would be
+recorded. Mark such an area private from the start, on the view that is always there and holds it.
 
 ```tsx
 <MsReplayRoot><App /></MsReplayRoot>

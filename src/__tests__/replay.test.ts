@@ -605,3 +605,38 @@ test("text stays hidden after a launch until the site answers", async () => {
   await replay.flush();
   expect(JSON.stringify(sent[1].body)).toContain("label");
 });
+
+test("no tap is kept before the site answered in this run", async () => {
+  replay = make(null, true);
+  replay.configure("MS-APP00001", "com.acme.shop", "https://h", { settings: ON, consent: true });
+  await run(2);
+  await replay.addTap(200, 100);
+  replay.applySettings(ON);
+  await run(1);
+  await replay.addTap(201, 100);
+  await replay.flush();
+  expect((sent[0].body["taps"] as Json[]).map((t) => t["x"])).toEqual([201]);
+});
+
+test("no tap is kept when the list of what isn't seen is full", async () => {
+  await run(2);
+  frame = () => ({ ...(screenOf() as Json), u: Array.from({ length: 400 }, () => ({ k: "text", x: 0, y: 0, w: 9, h: 9 })) });
+  await replay.addTap(200, 700);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+});
+
+test("a screen with too much to look through for keypads is grey and keeps no tap", async () => {
+  // Labels in no order at all: every row asks for another grid, the most work there is.
+  let seed = 7;
+  const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const jumble = Array.from({ length: 390 }, () => ({
+    k: "text", x: next() * 300, y: next() * 800, w: 10 + next() * 80, h: 16,
+  }));
+  frame = () => screenOf(...jumble);
+  await run(2);
+  await replay.addTap(200, 100);
+  await replay.flush();
+  expect(sent[0].body["taps"]).toEqual([]);
+  expect((sent[0].body["frames"] as Array<{ n: Json[] }>)[0].n).toEqual([{ k: "grey", x: 0, y: 0, w: 390, h: 844 }]);
+});

@@ -92,12 +92,13 @@ export function MsReplayRoot({ children, style }: MsReplayRootProps) {
   };
   /** The app reacts now, so a tap that isn't judged yet can't be any more. */
   const ended = (): void => Analytics.replayTapEnd();
+  // The capture kind of both, because a view inside can stop the other kind. React Native's types leave out the second.
   return (
     <View
       style={style ?? { flex: 1 }}
       onStartShouldSetResponderCapture={watch}
       onTouchEndCapture={ended}
-      onTouchCancel={ended}
+      {...{ onTouchCancelCapture: ended }}
     >
       {children}
     </View>

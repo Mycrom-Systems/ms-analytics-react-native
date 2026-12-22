@@ -97,6 +97,8 @@ enum Wireframe {
   static let marker = "ms-unmask"
   /// The marker of a private area: one grey box, nothing in it read.
   static let privateMarker = "ms-private"
+  /// A view that draws itself and is bigger than this both ways, in points, could hold a keypad.
+  private static let canvas: CGFloat = 100
 
   /// Class names (of a view or a superclass) that can't be read or may be private: shown as grey boxes.
   private static let greyViews: Set<String> = [
@@ -114,6 +116,9 @@ enum Wireframe {
   private static var greyCache: [ObjectIdentifier: Bool] = [:]
   private static var reactTextCache: [ObjectIdentifier: Bool] = [:]
 
+  /// Per class: the answer of `drawsItself`.
+  private static var drawsCache: [ObjectIdentifier: Bool] = [:]
+
   /// Per class: the answer of `isSwiftUIHost`.
   private static var swiftUICache: [ObjectIdentifier: Bool] = [:]
 
@@ -128,12 +133,19 @@ enum Wireframe {
     let window: UIWindow
     init(window: UIWindow) { self.window = window }
     /// True once a limit stopped the walk.
-    var full: Bool { nodes.count >= Wireframe.maxNodes || visits >= Wireframe.maxVisits }
+    var full: Bool {
+      nodes.count >= Wireframe.maxNodes || unseen.count >= Wireframe.maxNodes || visits >= Wireframe.maxVisits
+    }
   }
 
   /// The frame of the key window, or nil when the app isn't in the foreground.
   static func capture(keyboard: CGRect) -> [String: Any]? {
     guard UIApplication.shared.applicationState == .active, let window = keyWindow() else { return nil }
+    return read(window: window, keyboard: keyboard)
+  }
+
+  /// What `window` shows; separate from `capture` so tests can pass a window of their own.
+  static func read(window: UIWindow, keyboard: CGRect) -> [String: Any] {
     let walk = Walk(window: window)
     visit(window, walk: walk, unmaskedAbove: false, hiddenAbove: false)
     let whole = !walk.full
@@ -181,6 +193,7 @@ enum Wireframe {
     if hasMarker(view, privateMarker) {
       let area = areaCovered(by: view, walk: walk)
       if area.intersects(walk.window.bounds) { add(walk, "grey", area) }
+      for sub in view.subviews { countRoots(in: sub, walk: walk) }
       return
     }
     let rect = view.convert(view.bounds, to: walk.window)
@@ -194,7 +207,13 @@ enum Wireframe {
     }
     if isGrey(view) {
       add(walk, "grey", rect, unseen: unseen)
+      for sub in view.subviews { countRoots(in: sub, walk: walk) }
       return
+    }
+    if drawsItself(view) {
+      // One key of a keypad, or a whole one: what it shows can't be told. Only to judge taps, never sent.
+      let big = rect.width > canvas && rect.height > canvas
+      add(walk, big ? "grey" : "box", rect, unseen: true)
     }
     if unseen {
       // Nothing of it is read; a box is enough to judge a tap by.
@@ -260,6 +279,15 @@ enum Wireframe {
   private static func isReactRoot(_ view: UIView) -> Bool {
     guard let watchers = view.gestureRecognizers else { return false }
     return watchers.contains { ["RCTTouchHandler", "RCTSurfaceTouchHandler"].contains(NSStringFromClass(type(of: $0))) }
+  }
+
+  /// Counts the React roots in `view`, inside something that isn't read (a private area). Touches in them are told from
+  /// their own corner, so with one of these beside the app's own root a touch can't be placed.
+  private static func countRoots(in view: UIView, walk: Walk) {
+    if walk.full { return }
+    walk.visits += 1
+    if isReactRoot(view) { walk.roots.append(.zero) }
+    for sub in view.subviews { countRoots(in: sub, walk: walk) }
   }
 
   /// The window area `view` and everything visible in it covers. A child may stick out of its parent, or the parent
@@ -329,6 +357,23 @@ enum Wireframe {
     var found = classNames(of: type(of: view)).contains { greyViews.contains($0) }
     if !found { found = classNames(of: type(of: view.layer)).contains { greyLayers.contains($0) } }
     greyCache[key] = found
+    return found
+  }
+
+  /// True for a view with nothing in it whose class, not one of the phone's or React Native's own, draws it.
+  private static func drawsItself(_ view: UIView) -> Bool {
+    guard view.subviews.isEmpty else { return false }
+    let cls: AnyClass = type(of: view)
+    let key = ObjectIdentifier(cls)
+    if let known = drawsCache[key] { return known }
+    var found = false
+    if !NSStringFromClass(cls).hasPrefix("RCT"), Bundle(for: cls).bundleIdentifier?.hasPrefix("com.apple.") != true {
+      let own = [#selector(UIView.draw(_:)), #selector(UIView.draw(_:in:)), #selector(CALayerDelegate.display(_:))]
+      found = own.contains {
+        class_getMethodImplementation(cls, $0) != class_getMethodImplementation(UIView.self, $0)
+      }
+    }
+    drawsCache[key] = found
     return found
   }
 

@@ -19,7 +19,7 @@ wireframes to `/v1/app/replay`.
 ## Build and tests
 - Node 22: `npm ci`, `npx tsc --noEmit`, `npx jest` (CI: `.github/workflows/test.yml`).
 - The native code is compiled by the app that installs the package. The workflow compiles it as a check: Kotlin with
-  `gradle -p dev/android-check testDebugUnitTest` (needs the Android SDK; tests the screen walk with Robolectric), Swift with `swiftc -typecheck` (a Mac).
+  `gradle -p dev/android-check testDebugUnitTest` (needs the Android SDK; tests the screen walk with Robolectric), Swift with `swiftc -typecheck` and `dev/ios-check` (its tests need an iPhone simulator, so a Mac or CI).
 
 ## Release
 - Raise the version in both places (README "Releasing"); the platform's next prod release tags `v<version>`.

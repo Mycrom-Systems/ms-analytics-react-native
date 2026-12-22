@@ -188,7 +188,8 @@ function cleanList(list: unknown, maskText: boolean): ReplayNode[] | null {
 
 /**
  * What a tap is judged by: the native module's nodes plus what takes touches without being seen ("u"), keypads
- * hidden. Null when the frame doesn't hold the whole screen: a keypad or a private area may be missing from it.
+ * hidden. Null when the frame doesn't hold the whole screen (a keypad or a private area may be missing from it) or
+ * has too much in it to look for keypads.
  */
 function tapScreen(raw: unknown): ReplayNode[] | null {
   const nodes = cleanNodes(raw, true);
@@ -198,8 +199,9 @@ function tapScreen(raw: unknown): ReplayNode[] | null {
 
 /** True when a limit cut the native module's frame `raw` short. */
 function wasCut(raw: unknown): boolean {
-  const { n, whole } = raw as Json;
-  return whole === false || (Array.isArray(n) && n.length >= ReplayController.MAX_NODES);
+  const { n, u, whole } = raw as Json;
+  const full = (list: unknown) => Array.isArray(list) && list.length >= ReplayController.MAX_NODES;
+  return whole === false || full(n) || full(u);
 }
 
 /** One finger on the screen while its tap is judged. */
@@ -241,6 +243,8 @@ export class ReplayController {
   private app = "";
   private endpoint = "";
   private settings: ReplaySettings | null = null;
+  /** True once the site answered in this run: settings kept from an earlier one don't allow taps. */
+  private answered = false;
   private consent = false;
   private optedOut = false;
   /** True after a 404: the route is off, so nothing more is recorded in this app run. */
@@ -301,6 +305,7 @@ export class ReplayController {
     host: string,
     saved?: { settings: ReplaySettings | null; consent: boolean },
   ): void {
+    if (site !== this.site) this.answered = false;
     this.site = site;
     this.app = app;
     this.endpoint = `${host}/v1/app/replay`;
@@ -325,6 +330,7 @@ export class ReplayController {
   applySettings(raw: unknown): void {
     const next = parseSettings(raw);
     this.settings = next;
+    this.answered = true;
     this.deps.prefs.saveSettings(next);
     if (!next || !next.on) this.drop();
   }
@@ -392,7 +398,7 @@ export class ReplayController {
   async addTap(x: number, y: number): Promise<void> {
     const px = num(x);
     const py = num(y);
-    if (px === null || py === null || this.judging || !this.recordingNow()) return;
+    if (px === null || py === null || this.judging || !this.answered || !this.recordingNow()) return;
     const open = this.open;
     const before = this.lastNodes;
     if (!open || !before || open.taps.length >= ReplayController.MAX_TAPS) return;
@@ -528,9 +534,9 @@ export class ReplayController {
     if (!cleaned) return;
     this.lastNodes = tapScreen(raw);
     // What wasn't looked at may be private, and half a keypad can't be recognised.
-    const nodes: ReplayNode[] = wasCut(raw)
-      ? [{ k: "grey", x: 0, y: 0, w: this.screenW, h: this.screenH }]
-      : hideKeypads(cleaned);
+    const nodes: ReplayNode[] = (wasCut(raw) ? null : hideKeypads(cleaned)) ?? [
+      { k: "grey", x: 0, y: 0, w: this.screenW, h: this.screenH },
+    ];
     const key = this.screenName + "\u0000" + JSON.stringify(nodes);
     if (key === this.lastKey) return;
     this.lastKey = key;

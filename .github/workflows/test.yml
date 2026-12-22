@@ -35,7 +35,16 @@ jobs:
       - run: gradle -q -p dev/android-check testDebugUnitTest
   ios:
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: xcrun -sdk iphonesimulator swiftc -typecheck -target arm64-apple-ios15.1-simulator ios/MsReplayCapture.swift
+      # The screen walk's own tests need real UIKit views: run them in the newest iPhone simulator this runner has.
+      - name: Test in an iPhone simulator
+        shell: bash
+        working-directory: dev/ios-check
+        run: |
+          set -euo pipefail
+          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcodebuild test -scheme MsReplayCapture -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd" \
+            | grep -E "error:|failed|Executed|TEST"
