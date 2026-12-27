@@ -5,9 +5,16 @@
 //   - Label text (UILabel, React Native's Text views, read-only UITextView) is included only when the view or an
 //     ancestor carries the unmask marker: a React Native nativeID or testID (accessibilityIdentifier) starting
 //     "ms-unmask". Otherwise the label is a "text" box with no text.
+//   - A view with the private marker (a nativeID or testID starting "ms-private") is one "grey" box covering
+//     everything in it; nothing inside is read, and it wins over the unmask marker.
 //   - WKWebView, maps, video and camera layers, Metal/GL views and remote views (system sheets) are "grey".
+//   - A SwiftUI area is "grey" too (it can't be read); UIKit views inside it are still walked and drawn on top.
+//   - When the walk is stopped by a limit, the frame is one "grey" box: what wasn't looked at may be private.
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
-//   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
+//   - Hidden and off-screen views are skipped, and so are transparent ones, but those still take touches in React
+//     Native: what is in them is listed apart ("u"), only to judge taps, and is never sent.
+// Taps are measured from React Native's root view, so its place in the window goes along ("ox", "oy"); it is left out
+// when there isn't exactly one root (a Modal in front has its own), and then no tap is kept.
 // The JavaScript replay controller decides when to call this (at most once a second, only with consent) and checks
 // the result again before anything is sent.
 
@@ -88,6 +95,10 @@ enum Wireframe {
   static let maxVisits = 5000
   /// The marker that unmasks a view's text and its subviews' text.
   static let marker = "ms-unmask"
+  /// The marker of a private area: one grey box, nothing in it read.
+  static let privateMarker = "ms-private"
+  /// A view that draws itself and is bigger than this both ways, in points, could hold a keypad.
+  private static let canvas: CGFloat = 100
 
   /// Class names (of a view or a superclass) that can't be read or may be private: shown as grey boxes.
   private static let greyViews: Set<String> = [
@@ -105,27 +116,58 @@ enum Wireframe {
   private static var greyCache: [ObjectIdentifier: Bool] = [:]
   private static var reactTextCache: [ObjectIdentifier: Bool] = [:]
 
+  /// Per class: the answer of `drawsItself`.
+  private static var drawsCache: [ObjectIdentifier: Bool] = [:]
+
+  /// Per class: the answer of `isSwiftUIHost`.
+  private static var swiftUICache: [ObjectIdentifier: Bool] = [:]
+
   /// The state of one walk: the nodes so far, the views looked at and the window being walked.
   private final class Walk {
     var nodes: [[String: Any]] = []
+    /// What isn't drawn but still takes touches; only used to judge taps.
+    var unseen: [[String: Any]] = []
     var visits = 0
+    /// Where React Native's root views are.
+    var roots: [CGPoint] = []
     let window: UIWindow
     init(window: UIWindow) { self.window = window }
+    /// True once a limit stopped the walk.
+    var full: Bool {
+      nodes.count >= Wireframe.maxNodes || unseen.count >= Wireframe.maxNodes || visits >= Wireframe.maxVisits
+    }
   }
 
   /// The frame of the key window, or nil when the app isn't in the foreground.
   static func capture(keyboard: CGRect) -> [String: Any]? {
     guard UIApplication.shared.applicationState == .active, let window = keyWindow() else { return nil }
+    return read(window: window, keyboard: keyboard)
+  }
+
+  /// What `window` shows; separate from `capture` so tests can pass a window of their own.
+  static func read(window: UIWindow, keyboard: CGRect) -> [String: Any] {
     let walk = Walk(window: window)
-    visit(window, walk: walk, unmaskedAbove: false)
+    visit(window, walk: walk, unmaskedAbove: false, hiddenAbove: false)
+    let whole = !walk.full
+    if !whole {
+      walk.nodes.removeAll()
+      add(walk, "grey", window.bounds)
+    }
     if !keyboard.isEmpty {
       let rect = window.convert(keyboard, from: window.screen.coordinateSpace)
       if rect.intersects(window.bounds) {
-        if walk.nodes.count >= maxNodes { walk.nodes.removeLast() }
         add(walk, "grey", rect)
       }
     }
-    return ["at": (Date().timeIntervalSince1970 * 1000).rounded(), "s": "", "n": walk.nodes]
+    var frame: [String: Any] = [
+      "at": (Date().timeIntervalSince1970 * 1000).rounded(), "s": "", "n": walk.nodes, "u": walk.unseen,
+      "whole": whole,
+    ]
+    if walk.roots.count == 1 {
+      frame["ox"] = round1(walk.roots[0].x)
+      frame["oy"] = round1(walk.roots[0].y)
+    }
+    return frame
   }
 
   /// The window the person sees: the key window of the foreground scene.
@@ -141,16 +183,45 @@ enum Wireframe {
   }
 
   /// Adds `view` (and, unless it is a leaf kind, its subviews in drawing order: back to front).
-  private static func visit(_ view: UIView, walk: Walk, unmaskedAbove: Bool) {
-    if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
+  /// `hiddenAbove` is true inside a transparent view.
+  private static func visit(_ view: UIView, walk: Walk, unmaskedAbove: Bool, hiddenAbove: Bool) {
+    if walk.full { return }
     walk.visits += 1
-    if view.isHidden || view.alpha < 0.01 || view.bounds.width <= 0 || view.bounds.height <= 0 { return }
+    if view.isHidden { return }
+    if isReactRoot(view) { walk.roots.append(view.convert(view.bounds.origin, to: walk.window)) }
+    let unseen = hiddenAbove || view.alpha < 0.01
+    if hasMarker(view, privateMarker) {
+      let area = areaCovered(by: view, walk: walk)
+      if area.intersects(walk.window.bounds) { add(walk, "grey", area) }
+      for sub in view.subviews { countRoots(in: sub, walk: walk) }
+      return
+    }
     let rect = view.convert(view.bounds, to: walk.window)
-    if !rect.intersects(walk.window.bounds) { return }
-    let unmasked = unmaskedAbove || hasMarker(view)
-
+    let unmasked = unmaskedAbove || hasMarker(view, marker)
+    if rect.isEmpty || !rect.intersects(walk.window.bounds) {
+      // Nothing of it shows, but its subviews may stick out of it.
+      if !view.clipsToBounds && !isGrey(view) && !isLeaf(view) {
+        visitSubviews(of: view, walk: walk, unmasked: unmasked, unseen: unseen)
+      }
+      return
+    }
     if isGrey(view) {
-      add(walk, "grey", rect)
+      add(walk, "grey", rect, unseen: unseen)
+      for sub in view.subviews { countRoots(in: sub, walk: walk) }
+      return
+    }
+    if drawsItself(view) {
+      // One key of a keypad, or a whole one: what it shows can't be told. Only to judge taps, never sent.
+      let big = rect.width > canvas && rect.height > canvas
+      add(walk, big ? "grey" : "box", rect, unseen: true)
+    }
+    if unseen {
+      // Nothing of it is read; a box is enough to judge a tap by. On a password field no tap is kept, seen or not.
+      let secure = (view as? UITextField)?.isSecureTextEntry ?? (view as? UITextView)?.isSecureTextEntry ?? false
+      if secure || isLeaf(view) || colour(of: view) != nil {
+        add(walk, secure ? "secure" : "box", rect, unseen: true)
+      }
+      if !isLeaf(view) { visitSubviews(of: view, walk: walk, unmasked: false, unseen: true) }
       return
     }
     if let field = view as? UITextField {
@@ -170,6 +241,7 @@ enum Wireframe {
       }
       return
     }
+    if isSwiftUIHost(view) { add(walk, "grey", rect) }
     if let label = view as? UILabel {
       add(
         walk, "text", rect, bg: colour(of: view), fg: hex(label.textColor), fs: Double(label.font.pointSize),
@@ -189,18 +261,59 @@ enum Wireframe {
     if bg != nil || border {
       add(walk, "box", rect, bg: bg, r: radius(of: view))
     }
+    visitSubviews(of: view, walk: walk, unmasked: unmasked, unseen: false)
+  }
+
+  /// Visits `view`'s subviews in drawing order, stopping at the limits.
+  private static func visitSubviews(of view: UIView, walk: Walk, unmasked: Bool, unseen: Bool) {
     for sub in view.subviews {
-      if walk.nodes.count >= maxNodes || walk.visits >= maxVisits { return }
-      visit(sub, walk: walk, unmaskedAbove: unmasked)
+      if walk.full { return }
+      visit(sub, walk: walk, unmaskedAbove: unmasked, hiddenAbove: unseen)
     }
+  }
+
+  /// True for a view that is one node by itself: what is inside it is never looked at.
+  private static func isLeaf(_ view: UIView) -> Bool {
+    view is UITextField || view is UITextView || view is UILabel || view is UIImageView || isReactText(view)
+  }
+
+  /// True for the view React Native measures touches from: the one its touch handler watches (old or new
+  /// architecture).
+  private static func isReactRoot(_ view: UIView) -> Bool {
+    guard let watchers = view.gestureRecognizers else { return false }
+    return watchers.contains { ["RCTTouchHandler", "RCTSurfaceTouchHandler"].contains(NSStringFromClass(type(of: $0))) }
+  }
+
+  /// Counts the React roots in `view`, inside something that isn't read (a private area). Touches in them are told from
+  /// their own corner, so with one of these beside the app's own root a touch can't be placed.
+  private static func countRoots(in view: UIView, walk: Walk) {
+    if walk.full { return }
+    walk.visits += 1
+    if isReactRoot(view) { walk.roots.append(.zero) }
+    for sub in view.subviews { countRoots(in: sub, walk: walk) }
+  }
+
+  /// The window area `view` and everything visible in it covers. A child may stick out of its parent, or the parent
+  /// may have no size of its own, so the view's own box isn't enough to hide a private area.
+  private static func areaCovered(by view: UIView, walk: Walk) -> CGRect {
+    var area = view.convert(view.bounds, to: walk.window)
+    if view.clipsToBounds { return area }
+    for sub in view.subviews where !sub.isHidden {
+      if walk.visits >= maxVisits { return walk.window.bounds }
+      walk.visits += 1
+      let inner = areaCovered(by: sub, walk: walk)
+      if inner.isEmpty { continue }
+      area = area.isEmpty ? inner : area.union(inner)
+    }
+    return area
   }
 
   /// Appends one node, rounding numbers to one decimal place and cutting text to the contract's length.
   private static func add(
     _ walk: Walk, _ kind: String, _ rect: CGRect, bg: String? = nil, fg: String? = nil, r: Double? = nil,
-    fs: Double? = nil, tx: String? = nil
+    fs: Double? = nil, tx: String? = nil, unseen: Bool = false
   ) {
-    if walk.nodes.count >= maxNodes { return }
+    if (unseen ? walk.unseen : walk.nodes).count >= maxNodes { return }
     var node: [String: Any] = [
       "k": kind, "x": round1(rect.minX), "y": round1(rect.minY), "w": round1(rect.width), "h": round1(rect.height),
     ]
@@ -211,7 +324,11 @@ enum Wireframe {
     if let tx = tx, !tx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       node["tx"] = String(tx.prefix(maxText))
     }
-    walk.nodes.append(node)
+    if unseen {
+      walk.unseen.append(node)
+    } else {
+      walk.nodes.append(node)
+    }
   }
 
   /// `v` rounded to one decimal place.
@@ -220,8 +337,8 @@ enum Wireframe {
   /// `v` rounded to one decimal place.
   private static func round1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
 
-  /// True when the view's testID (accessibilityIdentifier) or React Native nativeID starts with the marker.
-  private static func hasMarker(_ view: UIView) -> Bool {
+  /// True when the view's testID (accessibilityIdentifier) or React Native nativeID starts with `marker`.
+  private static func hasMarker(_ view: UIView, _ marker: String) -> Bool {
     if let id = view.accessibilityIdentifier, id.hasPrefix(marker) { return true }
     // React Native keeps nativeID on its views: `nativeID` (old architecture, a UIView category) or `nativeId`
     // (new architecture component views). Asked only when the view answers, so other views are never touched.
@@ -243,6 +360,32 @@ enum Wireframe {
     var found = classNames(of: type(of: view)).contains { greyViews.contains($0) }
     if !found { found = classNames(of: type(of: view.layer)).contains { greyLayers.contains($0) } }
     greyCache[key] = found
+    return found
+  }
+
+  /// True for a view with nothing in it whose class, not one of the phone's or React Native's own, draws it.
+  private static func drawsItself(_ view: UIView) -> Bool {
+    guard view.subviews.isEmpty else { return false }
+    let cls: AnyClass = type(of: view)
+    let key = ObjectIdentifier(cls)
+    if let known = drawsCache[key] { return known }
+    var found = false
+    if !NSStringFromClass(cls).hasPrefix("RCT"), Bundle(for: cls).bundleIdentifier?.hasPrefix("com.apple.") != true {
+      let own = [#selector(UIView.draw(_:)), #selector(UIView.draw(_:in:)), #selector(CALayerDelegate.display(_:))]
+      found = own.contains {
+        class_getMethodImplementation(cls, $0) != class_getMethodImplementation(UIView.self, $0)
+      }
+    }
+    drawsCache[key] = found
+    return found
+  }
+
+  /// True for a view that hosts SwiftUI content, which can't be read (its class name holds "UIHostingView").
+  private static func isSwiftUIHost(_ view: UIView) -> Bool {
+    let key = ObjectIdentifier(type(of: view))
+    if let known = swiftUICache[key] { return known }
+    let found = classNames(of: type(of: view)).contains { $0.contains("UIHostingView") }
+    swiftUICache[key] = found
     return found
   }
 
