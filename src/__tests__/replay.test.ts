@@ -354,6 +354,38 @@ function screenOf(...n: unknown[]): unknown {
   return { at: 0, s: "", ox: 0, oy: 0, n: [{ k: "box", x: 0, y: 0, w: 390, h: 844, bg: "#ffffff" }, ...n] };
 }
 
+test("a tap on a screen that stood still past its chunk is kept, with that screen", async () => {
+  frame = () => screenOf(...PAD);
+  await run(30);
+  expect(sent).toHaveLength(1); // a still screen makes one chunk
+  await replay.addTap(85, 440); // on the pad: dropped, and makes no chunk
+  await replay.flush();
+  expect(sent).toHaveLength(1);
+  const at = now;
+  await replay.addTap(200, 100);
+  await replay.addTap(201, 100);
+  await replay.flush();
+  expect(sent.map((s) => s.body["seq"])).toEqual([0, 1]);
+  const [first] = sent[0].body["frames"] as Json[];
+  expect(sent[1].body["frames"]).toEqual([{ ...first, at }]);
+  expect(sent[1].body["taps"]).toEqual([{ at, x: 200, y: 100 }, { at, x: 201, y: 100 }]);
+});
+
+test("a still screen isn't repeated for a tap on another screen or under another text setting", async () => {
+  frame = () => screenOf();
+  await run(30);
+  replay.setScreen("Next"); // its first frame isn't taken yet
+  await replay.addTap(100, 100);
+  replay.setScreen("Home");
+  replay.applySettings({ ...ON, maskText: true });
+  await replay.addTap(101, 100);
+  replay.setConsent(false);
+  replay.setConsent(true);
+  await replay.addTap(102, 100);
+  await replay.flush();
+  expect(sent).toHaveLength(1);
+});
+
 /** A PIN pad: 1 to 9 in three rows and the 0 under the 8. */
 const PAD = Array.from({ length: 10 }, (_, i) => ({
   k: "box", x: 45 + (i === 9 ? 1 : i % 3) * 110, y: 400 + Math.floor(i / 3) * 90, w: 80, h: 80, bg: "#eeeeee",

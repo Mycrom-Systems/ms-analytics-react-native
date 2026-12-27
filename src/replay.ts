@@ -96,6 +96,13 @@ interface OpenChunk {
   bytes: number;
 }
 
+/** The last frame kept: as sent, its size and the text setting it was last seen with (another may show it differently). */
+interface StillFrame {
+  frame: ReplayFrame;
+  bytes: number;
+  maskText: boolean;
+}
+
 /** The recording of one session (sid) in this app run. */
 interface Recording {
   sid: string;
@@ -268,6 +275,8 @@ export class ReplayController {
   private lastCapture = -Infinity;
   /** The last frame kept (screen name and nodes as text), to skip a frame when nothing changed. */
   private lastKey = "";
+  /** The same frame as it was sent, for a tap on a screen that has stood still since its chunk was closed. */
+  private still: StillFrame | null = null;
   /** The screen as last captured (keypads hidden), to judge taps by; null when unknown or cut short. */
   private lastNodes: ReplayNode[] | null = null;
   /** The finger of the last tap being judged. */
@@ -401,7 +410,7 @@ export class ReplayController {
     if (px === null || py === null || this.judging || !this.answered || !this.recordingNow()) return;
     const open = this.open;
     const before = this.lastNodes;
-    if (!open || !before || open.taps.length >= ReplayController.MAX_TAPS) return;
+    if (!before || (open ? open.taps.length >= ReplayController.MAX_TAPS : !this.still)) return;
     const at = this.deps.clock();
     const touch: Touch = { up: false };
     this.touch = touch;
@@ -422,7 +431,7 @@ export class ReplayController {
     const tx = num(px + ox);
     const ty = num(py + oy);
     if (tx === null || ty === null || !tapAllowed(before, tx, ty) || !tapAllowed(now, tx, ty)) return;
-    open.taps.push({ at, x: tx, y: ty });
+    (open ?? this.reopen(at))?.taps.push({ at, x: tx, y: ty });
   }
 
   /** The native module's frame for judging a tap, or null when it fails or takes longer than TAP_WAIT_MS. */
@@ -496,6 +505,7 @@ export class ReplayController {
     if (this.recording) this.resume = { ...this.recording };
     this.recording = null;
     this.lastKey = "";
+    this.still = null;
     this.lastNodes = null;
   }
 
@@ -511,6 +521,7 @@ export class ReplayController {
       const again = this.resume && this.resume.sid === sid ? this.resume : null;
       this.recording = again ? { ...again, vid } : { sid, vid, st: this.deps.clock(), seq: 0 };
       this.lastKey = "";
+      this.still = null;
     }
     return true;
   }
@@ -538,8 +549,12 @@ export class ReplayController {
       { k: "grey", x: 0, y: 0, w: this.screenW, h: this.screenH },
     ];
     const key = this.screenName + "\u0000" + JSON.stringify(nodes);
-    if (key === this.lastKey) return;
+    if (key === this.lastKey) {
+      if (this.still) this.still.maskText = this.settings.maskText; // it looks the same under this one
+      return;
+    }
     this.lastKey = key;
+    this.still = null;
     const frame: ReplayFrame = { at: this.deps.clock(), s: this.screenName, n: nodes };
     const bytes = utf8Length(JSON.stringify(frame)) + 1;
     const room = ReplayController.MAX_BODY - ReplayController.HEADER_ROOM;
@@ -549,7 +564,21 @@ export class ReplayController {
     if (!this.open) this.open = { frames: [], taps: [], started: frame.at, bytes: 0 };
     this.open.frames.push(frame);
     this.open.bytes += bytes;
+    this.still = { frame, bytes, maskText: this.settings.maskText };
     if (this.open.frames.length >= ReplayController.MAX_FRAMES) this.close();
+  }
+
+  /**
+   * Opens a chunk for a tap at time `at` on a screen that hasn't changed since its chunk was closed: it starts with
+   * that same frame again, because a chunk needs one. Null when there is none, or when the app has gone to another
+   * screen or the site changed its text setting since (the next frame isn't taken yet).
+   */
+  private reopen(at: number): OpenChunk | null {
+    const still = this.still;
+    if (!still || at < still.frame.at || still.frame.s !== this.screenName) return null;
+    if (still.maskText !== this.settings?.maskText) return null;
+    this.open = { frames: [{ ...still.frame, at }], taps: [], started: this.deps.clock(), bytes: still.bytes };
+    return this.open;
   }
 
   /** Turns the open chunk into an upload, keeping at most MAX_UNSENT; stops the recording at seq 299. */
